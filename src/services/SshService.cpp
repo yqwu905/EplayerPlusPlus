@@ -6,6 +6,8 @@
 #include "utils/SshConfigParser.h"
 
 #include <QDir>
+#include <QElapsedTimer>
+#include <QLoggingCategory>
 #include <QFileInfo>
 #include <QMutexLocker>
 #include <QProcess>
@@ -22,6 +24,8 @@
 #ifdef Q_OS_UNIX
 #include <unistd.h>
 #endif
+
+Q_LOGGING_CATEGORY(sshPerformance, "imagecompare.ssh.performance", QtWarningMsg)
 
 namespace
 {
@@ -440,6 +444,8 @@ private:
             } else {
                 const bool wasReused = transport.isOpen();
                 if (!wasReused) {
+                    QElapsedTimer connectionTimer;
+                    connectionTimer.start();
                     cachedHomeDir.clear();
                     ok = transport.open(m_sshExecutable,
                                         m_config,
@@ -450,6 +456,8 @@ private:
                                         callerCancel,
                                         m_abortFlag,
                                         &authFailed);
+                    qCDebug(sshPerformance) << "SSH negotiation and SFTP initialization"
+                                            << connectionTimer.elapsed() << "ms, ready:" << ok;
                 } else {
                     ok = true;
                 }
@@ -967,11 +975,14 @@ bool SshBackend::testConnection(const SshServerConfig &config,
         timeoutMs = m_timeoutMs;
     }
 
+    QElapsedTimer timer;
+    timer.start();
     SshProcessTransport transport;
     if (!transport.open(sshExe, config, config.password, factory, timeoutMs, error, cancelToken)) {
         return false;
     }
 
+    qCDebug(sshPerformance) << "SSH connection test negotiation" << timer.elapsed() << "ms";
     QString cachedHome;
     const QString targetPath = resolveRemotePathWithHome(
         *transport.client(),
@@ -1039,7 +1050,8 @@ bool SshBackend::listEntries(const QString &sshDirPath,
                              QString *resolvedDirPathOut,
                              bool resolveSymlinks,
                              QString *error,
-                             const std::shared_ptr<std::atomic_bool> &cancelToken)
+                             const std::shared_ptr<std::atomic_bool> &cancelToken,
+                             const std::function<void(const SftpEntry &)> &onEntry)
 {
     const SshPath::Parsed parsed = SshPath::parse(sshDirPath);
     if (!parsed.valid) {
@@ -1067,7 +1079,7 @@ bool SshBackend::listEntries(const QString &sshDirPath,
                 return false;
             }
             return client.listDirectory(
-                resolvedRemote, &entries, resolveSymlinks, opError, cancelToken);
+                resolvedRemote, entriesOut ? &entries : nullptr, resolveSymlinks, opError, cancelToken, onEntry);
         },
         error,
         cancelToken);
@@ -1182,6 +1194,79 @@ bool SshBackend::readFileBytes(const QString &sshFilePath,
     return true;
 }
 
+struct SshBackend::ImageRead {
+    QWaitCondition ready;
+    QList<std::weak_ptr<std::atomic_bool>> consumers;
+    std::shared_ptr<std::atomic_bool> cancelled = std::make_shared<std::atomic_bool>(false);
+    QByteArray bytes;
+    bool finished = false;
+    bool ok = false;
+};
+
+bool SshBackend::readImageBytes(const QString &sshFilePath, QByteArray *bytesOut,
+                                const std::shared_ptr<std::atomic_bool> &consumerCancelled)
+{
+    QMutexLocker lock(&m_imageReadsMutex);
+    if (consumerCancelled->load(std::memory_order_relaxed)) {
+        return false;
+    }
+
+    auto read = m_imageReads.value(sshFilePath);
+    if (read && !read->cancelled->load(std::memory_order_relaxed)) {
+        read->consumers.append(consumerCancelled);
+        while (!read->finished && !consumerCancelled->load(std::memory_order_relaxed)) {
+            read->ready.wait(&m_imageReadsMutex);
+        }
+        if (read->ok && !consumerCancelled->load(std::memory_order_relaxed)) {
+            *bytesOut = read->bytes;
+            return true;
+        }
+        return false;
+    }
+
+    read = std::make_shared<ImageRead>();
+    read->consumers.append(consumerCancelled);
+    m_imageReads.insert(sshFilePath, read);
+    lock.unlock();
+
+    QElapsedTimer timer;
+    timer.start();
+    QByteArray bytes;
+    const bool ok = readFileBytes(sshFilePath, &bytes, 256ULL * 1024ULL * 1024ULL, nullptr, read->cancelled);
+    qCDebug(sshPerformance) << "Image transfer" << timer.elapsed() << "ms,"
+                            << bytes.size() << "bytes, complete:" << ok;
+
+    lock.relock();
+    if (m_imageReads.value(sshFilePath) == read) {
+        m_imageReads.remove(sshFilePath);
+    }
+    read->bytes = std::move(bytes);
+    read->ok = ok;
+    read->finished = true;
+    read->ready.wakeAll();
+    if (ok && !consumerCancelled->load(std::memory_order_relaxed)) {
+        *bytesOut = read->bytes;
+        return true;
+    }
+    return false;
+}
+
+void SshBackend::cancelUnusedImageReads()
+{
+    QMutexLocker lock(&m_imageReadsMutex);
+    for (const auto &read : std::as_const(m_imageReads)) {
+        const bool hasConsumer = std::any_of(read->consumers.cbegin(), read->consumers.cend(),
+                                            [](const auto &consumer) {
+            const auto token = consumer.lock();
+            return token && !token->load(std::memory_order_relaxed);
+        });
+        if (!hasConsumer) {
+            read->cancelled->store(true, std::memory_order_relaxed);
+        }
+        read->ready.wakeAll();
+    }
+}
+
 void SshBackend::scanImagesBatched(
     const QString &sshDirPath,
     const FileUtils::ScanOptions &options,
@@ -1215,23 +1300,8 @@ void SshBackend::scanImagesBatched(
 
     const std::shared_ptr<std::atomic_bool> atomicCancel =
         cancelToken ? cancelToken->atomicFlag() : nullptr;
-    QVector<SftpEntry> entries;
-    QString resolvedDir;
-    QString listError;
-    if (!listEntries(sshDirPath, &entries, &resolvedDir, true, &listError, atomicCancel)) {
-        if (error) {
-            *error = listError;
-        }
-        if (onProgress) {
-            onProgress({0, true});
-        }
-        return;
-    }
-
-    if (isCancelled()) {
-        return;
-    }
-
+    QElapsedTimer scanTimer;
+    scanTimer.start();
     QSet<QString> extensionSet;
     extensionSet.reserve(options.extensions.size());
     for (const QString &ext : options.extensions) {
@@ -1244,6 +1314,7 @@ void SshBackend::scanImagesBatched(
         : 0;
     bool initialBatchSent = (initialBatchSize == 0);
     int discoveredCount = 0;
+    QSet<QString> emittedPaths;
 
     QVector<FileUtils::ScannedImage> buffer;
     buffer.reserve(batchSize);
@@ -1253,23 +1324,25 @@ void SshBackend::scanImagesBatched(
             return;
         }
         onBatch(buffer, initialBatch);
+        if (initialBatch) {
+            qCDebug(sshPerformance) << "First image batch" << scanTimer.elapsed() << "ms," << buffer.size() << "files";
+        }
         buffer.clear();
         if (onProgress) {
             onProgress({discoveredCount, false});
         }
     };
 
-    for (const SftpEntry &entry : entries) {
-        if (isCancelled()) {
+    auto onEntry = [&](const SftpEntry &entry) {
+        if (isCancelled() || !entry.isFile || !extensionSet.contains(lowerSuffix(entry.name))) {
             return;
         }
-        if (!entry.isFile) {
-            continue;
-        }
-        if (!extensionSet.contains(lowerSuffix(entry.name))) {
-            continue;
-        }
         const QString fullUri = SshPath::make(parsed.serverId, entry.fullRemotePath);
+        // A pooled connection can retry enumeration after a transport failure.
+        if (emittedPaths.contains(fullUri)) {
+            return;
+        }
+        emittedPaths.insert(fullUri);
         buffer.push_back({fullUri, entry.name, entry.modifiedUtc});
         ++discoveredCount;
         if (!initialBatchSent && buffer.size() >= initialBatchSize) {
@@ -1278,7 +1351,11 @@ void SshBackend::scanImagesBatched(
         } else if (buffer.size() >= batchSize) {
             flush(false);
         }
-    }
+    };
+
+    const bool complete = listEntries(sshDirPath, nullptr, nullptr, true, error, atomicCancel, onEntry);
+    qCDebug(sshPerformance) << "Image directory scan" << scanTimer.elapsed() << "ms,"
+                            << discoveredCount << "files, complete:" << complete;
 
     if (isCancelled()) {
         return;

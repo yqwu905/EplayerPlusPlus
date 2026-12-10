@@ -3,6 +3,7 @@
 
 #include <QDialog>
 
+class ImageLoader;
 class QPushButton;
 class QTabWidget;
 class SettingsManager;
@@ -18,7 +19,7 @@ public:
     };
 
     explicit SettingsDialog(SettingsManager *settingsManager,
-                            QWidget *parent = nullptr);
+                            QWidget *parent = nullptr, ImageLoader *imageLoader = nullptr);
     ~SettingsDialog() override;
 
     void setCurrentTab(Tab tab);

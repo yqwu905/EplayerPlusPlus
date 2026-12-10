@@ -1,10 +1,14 @@
 #include <QTest>
 #include <QLineEdit>
+#include <QDir>
+#include <QFile>
+#include <QStandardPaths>
 #include <QPushButton>
 #include <QSettings>
 #include <QTabWidget>
 
 #include "services/SettingsManager.h"
+#include "services/ImageLoader.h"
 #include "widgets/SettingsDialog.h"
 
 class tst_SettingsDialog : public QObject
@@ -15,6 +19,7 @@ private slots:
     void init();
     void containsVlmSettingsTab();
     void savePersistsVlmProviders();
+    void clearsOnlyApplicationThumbnailFiles();
 };
 
 void tst_SettingsDialog::init()
@@ -78,6 +83,32 @@ void tst_SettingsDialog::savePersistsVlmProviders()
     QCOMPARE(providers.first().baseUrl, QStringLiteral("https://a.test/v1"));
     QCOMPARE(providers.first().model, QStringLiteral("model-a"));
     QCOMPARE(providers.first().apiKey, QStringLiteral("key-a"));
+}
+
+void tst_SettingsDialog::clearsOnlyApplicationThumbnailFiles()
+{
+    const QDir cache(QStandardPaths::writableLocation(QStandardPaths::CacheLocation));
+    QVERIFY(cache.mkpath(QStringLiteral("thumbnails")));
+    const QDir thumbnails(cache.filePath(QStringLiteral("thumbnails")));
+    QFile cached(thumbnails.filePath(QString(40, QLatin1Char('a')) + QStringLiteral(".png")));
+    QFile unrelated(thumbnails.filePath(QStringLiteral("original.png")));
+    for (QFile *file : {&cached, &unrelated}) {
+        QVERIFY(file->open(QIODevice::WriteOnly));
+        QCOMPARE(file->write("fixture"), 7);
+        file->close();
+    }
+
+    SettingsManager settings;
+    ImageLoader loader;
+    SettingsDialog dialog(&settings, nullptr, &loader);
+    auto *clear = dialog.findChild<QPushButton *>(QStringLiteral("clearDiskThumbnailCacheButton"));
+    QVERIFY(clear);
+    clear->click();
+
+    QTRY_VERIFY_WITH_TIMEOUT(clear->isEnabled(), 5000);
+    QVERIFY(!cached.exists());
+    QVERIFY(unrelated.exists());
+    QVERIFY(unrelated.remove());
 }
 
 QTEST_MAIN(tst_SettingsDialog)

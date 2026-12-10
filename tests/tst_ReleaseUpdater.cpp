@@ -1,6 +1,9 @@
 #include "services/ReleaseUpdater.h"
+#include "widgets/UpdateDialog.h"
 
 #include <QFile>
+#include <QLabel>
+#include <QPushButton>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -49,6 +52,7 @@ struct Response {
     int status = 200;
     QByteArray body;
     QUrl redirect;
+    int delayMs = 0;
 };
 
 class Reply final : public QNetworkReply
@@ -65,7 +69,7 @@ public:
             setAttribute(QNetworkRequest::RedirectionTargetAttribute, response.redirect);
         }
         open(QIODevice::ReadOnly | QIODevice::Unbuffered);
-        QTimer::singleShot(0, this, [this] {
+        QTimer::singleShot(response.delayMs, this, [this] {
             emit readyRead();
             if (!isFinished()) {
                 setFinished(true);
@@ -212,6 +216,60 @@ private slots:
         QCOMPARE(readFile(path), contents);
     }
 
+    void automaticDownloadSurvivesClosingDialog()
+    {
+        const auto previousVersion = QCoreApplication::applicationVersion();
+        QCoreApplication::setApplicationVersion(QStringLiteral("1.9.0"));
+        const auto asset = package(installerName);
+        Network network;
+        network.responses = {{200, releaseJson({releaseAsset(asset)}), {}},
+                             {200, contents, {}, 150},
+                             {200, releaseJson({releaseAsset(asset)}), {}}};
+        UpdateDialog dialog(nullptr, UpdatePackage::WindowsInstaller, &network);
+        QString notice;
+        connect(&dialog, &UpdateDialog::updateNoticeChanged, this,
+                [&](const QString &text) { notice = text; });
+
+        dialog.startAutomaticChecks();
+        QTRY_COMPARE_WITH_TIMEOUT(network.requests.size(), 2, 6500);
+        QVERIFY(notice.contains(QStringLiteral("正在下载")));
+        dialog.open();
+        dialog.close();
+        QTRY_VERIFY(notice.contains(QStringLiteral("安装更新")));
+        QVERIFY(!dialog.isVisible());
+
+        dialog.check();
+        QTRY_VERIFY(dialog.findChild<QPushButton *>(QStringLiteral("checkUpdateButton"))->isEnabled());
+        QCOMPARE(network.requests.size(), 3);
+        QVERIFY(notice.contains(QStringLiteral("安装更新")));
+        QCoreApplication::setApplicationVersion(previousVersion);
+    }
+
+    void failedBackgroundDownloadCanBeRetried()
+    {
+        QCoreApplication::setApplicationVersion(QStringLiteral("1.9.0"));
+        const auto asset = package(zipName);
+        Network network;
+        network.responses = {{200, releaseJson({releaseAsset(asset)}), {}},
+                             {200, QByteArray(contents.size(), 'x'), {}},
+                             {200, contents, {}}};
+        UpdateDialog dialog(nullptr, UpdatePackage::WindowsPortable, &network);
+        QString notice;
+        connect(&dialog, &UpdateDialog::updateNoticeChanged, this,
+                [&](const QString &text) { notice = text; });
+
+        dialog.check();
+        auto *status = dialog.findChild<QLabel *>(QStringLiteral("updateStatus"));
+        QTRY_VERIFY(status->text().contains(QStringLiteral("校验失败")));
+        QVERIFY(notice.contains(QStringLiteral("发现更新")));
+        dialog.open();
+        auto *retry = dialog.findChild<QPushButton *>(QStringLiteral("downloadUpdateButton"));
+        QVERIFY(retry && retry->isVisible());
+        retry->click();
+        QTRY_VERIFY(notice.contains(QStringLiteral("保存更新")));
+        QCOMPARE(network.requests.size(), 3);
+    }
+
     void blocksUnexpectedDownloadRedirect()
     {
         Network network;
@@ -230,5 +288,5 @@ private slots:
     }
 };
 
-QTEST_GUILESS_MAIN(TestReleaseUpdater)
+QTEST_MAIN(TestReleaseUpdater)
 #include "tst_ReleaseUpdater.moc"

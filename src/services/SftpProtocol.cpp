@@ -347,6 +347,7 @@ bool SftpClient::sendPacket(quint8 type,
 
         while (m_device->bytesToWrite() > 0) {
             if (isCancelled(cancelToken)) {
+                m_transportBroken = true;
                 if (error) {
                     *error = QObject::tr("操作已取消");
                 }
@@ -393,6 +394,8 @@ bool SftpClient::readExact(char *buffer,
     QDeadlineTimer deadline(m_timeoutMs);
     while (received < length) {
         if (isCancelled(cancelToken)) {
+            // An interrupted reply leaves the packet stream out of sync.
+            m_transportBroken = true;
             if (error) {
                 *error = QObject::tr("操作已取消");
             }
@@ -748,7 +751,8 @@ bool SftpClient::listDirectory(const QString &remotePath,
                                QVector<SftpEntry> *entriesOut,
                                bool resolveSymlinks,
                                QString *error,
-                               const std::shared_ptr<std::atomic_bool> &cancelToken)
+                               const std::shared_ptr<std::atomic_bool> &cancelToken,
+                               const std::function<void(const SftpEntry &)> &onEntry)
 {
     if (!m_initialized) {
         if (error) {
@@ -907,7 +911,13 @@ bool SftpClient::listDirectory(const QString &remotePath,
                 entry.isSymlink = (modeChar == QLatin1Char('l'));
                 entry.isFile = (modeChar == QLatin1Char('-'));
             }
-            entries.append(std::move(entry));
+            const bool needsStat = resolveSymlinks && entry.isSymlink;
+            if (onEntry && !needsStat) {
+                onEntry(entry);
+            }
+            if (entriesOut || needsStat) {
+                entries.append(std::move(entry));
+            }
         }
     }
 
@@ -942,6 +952,9 @@ bool SftpClient::listDirectory(const QString &remotePath,
                     *error = statError;
                 }
                 return false;
+            }
+            if (onEntry) {
+                onEntry(entry);
             }
         }
     }
@@ -1061,6 +1074,11 @@ bool SftpClient::readFile(const QString &remotePath,
         }
 
         QHash<quint32, PendingRead> inFlight;
+        auto pendingReadGuard = qScopeGuard([this, &inFlight] {
+            if (!inFlight.isEmpty()) {
+                m_transportBroken = true;
+            }
+        });
         bool sawEof = false;
         quint64 minEofOffset = targetBytes;
 

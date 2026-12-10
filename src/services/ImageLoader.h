@@ -3,6 +3,7 @@
 
 #include <QObject>
 #include <QImage>
+#include <QFuture>
 #include <QHash>
 #include <QList>
 #include <QSet>
@@ -85,6 +86,12 @@ public:
      * @brief Clear the thumbnail cache.
      */
     void clearCache();
+
+    struct DiskCacheClearResult {
+        qint64 bytesRemoved = 0;
+        int filesNotRemoved = 0;
+    };
+    QFuture<DiskCacheClearResult> clearDiskThumbnailCache();
 
     /**
      * @brief Set the maximum number of cached thumbnails.
@@ -185,6 +192,11 @@ private:
         std::atomic<int> generation{0};
         QMutex keepMutex;
         QSet<QString> keepPaths;
+        QHash<quint64, QPair<QString, std::shared_ptr<std::atomic_bool>>> remoteRequests;
+
+        void updateKeepPaths(const QSet<QString> &paths);
+        std::shared_ptr<std::atomic_bool> startRemoteRequest(const QString &path, quint64 token);
+        void finishRemoteRequest(quint64 token);
     };
 
     struct DiskWriteState {
@@ -239,6 +251,8 @@ private:
     qint64 m_currentImageCacheBytes = 0;
     int m_maxConcurrentLoads = 8;
     int m_activeLoads = 0;
+    QHash<QString, int> m_activeRemoteThumbnails;
+    quint64 m_diskCacheGeneration = 0;
     int m_maxConcurrentImageLoads = 3;
     int m_maxConcurrentImagePrefetchLoads = 1;
     int m_activeImageLoads = 0;
@@ -253,6 +267,8 @@ private:
     qint64 m_metricDecodes = 0;
     qint64 m_metricCancelled = 0;
     std::shared_ptr<class SshBackend> m_sshBackend;
+
+    void cancelUnusedRemoteReads();
 
     static QString memoryCacheKey(const QString &imagePath,
                                   const QSize &thumbnailSize,

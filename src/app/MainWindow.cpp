@@ -239,7 +239,24 @@ void MainWindow::setupUi()
     m_pages->setExpanding(false);
     m_pages->addTab(tr("图片对比"));
     m_pages->addTab(tr("视频对比"));
-    rootLayout->addWidget(m_pages);
+    m_pageBar = new QWidget(central);
+    auto *pageLayout = new QHBoxLayout(m_pageBar);
+    pageLayout->setContentsMargins(0, 0, 0, 0);
+    pageLayout->addWidget(m_pages);
+    pageLayout->addStretch();
+    auto *updateButton = new QPushButton(m_pageBar);
+    updateButton->setObjectName(QStringLiteral("updateNoticeButton"));
+    updateButton->hide();
+    pageLayout->addWidget(updateButton);
+    rootLayout->addWidget(m_pageBar);
+
+    m_updateDialog = new UpdateDialog(this);
+    connect(updateButton, &QPushButton::clicked, m_updateDialog, &UpdateDialog::activateUpdate);
+    connect(m_updateDialog, &UpdateDialog::updateNoticeChanged, updateButton,
+            [updateButton](const QString &text) {
+        updateButton->setText(text);
+        updateButton->setVisible(!text.isEmpty());
+    });
 
     m_browseStack = new QStackedWidget(m_mainSplitter);
     m_browsePanel = new BrowsePanel(m_compareSession, m_imageLoader, m_browseStack);
@@ -976,15 +993,19 @@ void MainWindow::showSettingsDialog()
         return;
     }
 
-    SettingsDialog dialog(m_settingsManager, this);
+    SettingsDialog dialog(m_settingsManager, this, m_imageLoader);
     dialog.setCurrentTab(SettingsDialog::Tab::Vlm);
     dialog.exec();
 }
 
 void MainWindow::showAboutDialog()
 {
-    UpdateDialog dialog(this);
-    dialog.exec();
+    m_updateDialog->open();
+}
+
+void MainWindow::startAutomaticUpdates()
+{
+    m_updateDialog->startAutomaticChecks();
 }
 
 void MainWindow::copyComparisonImage()
@@ -1094,7 +1115,7 @@ void MainWindow::setCompareFullScreen(bool enabled)
         m_commandBar->hide();
         m_folderPanel->hide();
         m_browseStack->hide();
-        m_pages->hide();
+        m_pageBar->hide();
         m_comparePanel->setMinimumWidth(0);
         setMinimumSize(0, 0);
         centralWidget()->layout()->setContentsMargins(0, 0, 0, 0);
@@ -1114,7 +1135,7 @@ void MainWindow::setCompareFullScreen(bool enabled)
     setMinimumSize(m_windowedMinimumSize);
     qApp->removeEventFilter(this);
     m_videoCompare->setFullScreenControls(false);
-    m_pages->show();
+    m_pageBar->show();
     m_commandBar->show();
     m_folderPanel->setVisible(m_restoreFolderPanel);
     m_browseStack->setVisible(m_restoreBrowsePanel);

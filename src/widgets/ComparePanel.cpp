@@ -2058,16 +2058,17 @@ void ComparePanel::loadImage(int cellIndex)
         cell.originalImage = m_imageLoader->getCachedImage(cell.imagePath);
         if (cell.originalImage.isNull()) {
             cell.rotatedOriginalImage = QImage();
+            const bool remote = SshPath::isSshPath(cell.imagePath);
             const QImage cachedPreview = m_imageLoader->getCachedThumbnail(cell.imagePath);
             if (!cachedPreview.isNull()) {
                 showPreviewImage(cellIndex, cachedPreview, true);
             } else {
-                cell.imageWidget->setText(tr("Loading image..."));
+                cell.imageWidget->setText(remote ? tr("正在下载远程原图…") : tr("Loading image..."));
             }
             // A browse thumbnail is enough for an immediate preview. Avoid a
             // second 960px decode competing with the full-image request unless
             // no preview at all is cached for this path.
-            if (cachedPreview.isNull()) {
+            if (cachedPreview.isNull() && !remote) {
                 m_imageLoader->requestThumbnail(cell.imagePath, QSize(960, 960));
             }
             m_imageLoader->requestImage(cell.imagePath);

@@ -12,6 +12,8 @@
 #include <QtEndian>
 
 #include <algorithm>
+#include <functional>
+#include <utility>
 
 /**
  * @brief In-memory binary SFTP v3 server exposed as a QIODevice for unit tests.
@@ -36,6 +38,7 @@ public:
     void setMaxReadChunk(quint32 maxBytes) { m_maxReadChunk = maxBytes; }
     void setFailNextOperation(bool fail) { m_failNextOp = fail; }
     void setForceBrokenTransport(bool broken) { m_forceBroken = broken; }
+    void setPacketObserver(std::function<void(quint8)> observer) { m_packetObserver = std::move(observer); }
     int openDirCount() const { return m_openDirCount; }
     int readFileCount() const { return m_readFileCount; }
 
@@ -264,6 +267,7 @@ private:
             break;
         }
         case 12: {  // SSH_FXP_READDIR
+            if (m_packetObserver) m_packetObserver(12);
             QByteArray handle;
             getBytes(payload, pos, handle);
             auto it = m_dirHandles.find(handle);
@@ -290,6 +294,7 @@ private:
             break;
         }
         case 3: {  // SSH_FXP_OPEN
+            if (m_packetObserver) m_packetObserver(3);
             ++m_readFileCount;
             QString reqPath;
             getString(payload, pos, reqPath);
@@ -379,6 +384,7 @@ private:
     QString m_virtualHome;
     QByteArray m_inBuffer;
     QByteArray m_outBuffer;
+    std::function<void(quint8)> m_packetObserver;
     quint32 m_maxReadChunk = 0;
     bool m_failNextOp = false;
     bool m_forceBroken = false;

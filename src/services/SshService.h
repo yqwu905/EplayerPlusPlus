@@ -97,7 +97,8 @@ public:
                      QString *resolvedDirPathOut = nullptr,
                      bool resolveSymlinks = true,
                      QString *error = nullptr,
-                     const std::shared_ptr<std::atomic_bool> &cancelToken = {});
+                     const std::shared_ptr<std::atomic_bool> &cancelToken = {},
+                     const std::function<void(const SftpEntry &)> &onEntry = {});
 
     bool statPath(const QString &sshPath,
                   SftpEntry *entryOut,
@@ -109,6 +110,10 @@ public:
                        quint64 maxBytes = 256ULL * 1024ULL * 1024ULL,
                        QString *error = nullptr,
                        const std::shared_ptr<std::atomic_bool> &cancelToken = {});
+
+    bool readImageBytes(const QString &sshFilePath, QByteArray *bytesOut,
+                        const std::shared_ptr<std::atomic_bool> &consumerCancelled);
+    void cancelUnusedImageReads();
 
     void scanImagesBatched(
         const QString &sshDirPath,
@@ -138,6 +143,10 @@ private:
                                                   QString *error)> &op,
                          QString *error,
                          const std::shared_ptr<std::atomic_bool> &cancelToken);
+
+    struct ImageRead;
+    QMutex m_imageReadsMutex;
+    QHash<QString, std::shared_ptr<ImageRead>> m_imageReads;
 
     mutable QMutex m_mutex;
     QList<SshServerConfig> m_servers;

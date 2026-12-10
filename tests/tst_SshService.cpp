@@ -7,6 +7,8 @@
 #include <QSettings>
 #include <QSignalSpy>
 #include <QTemporaryDir>
+#include <QSemaphore>
+#include <QtConcurrent>
 
 #include "MockSftpDevice.h"
 #include "models/FolderModel.h"
@@ -31,6 +33,8 @@ private slots:
     void settingsPersistence_roundTripsServersAndPasswordPolicy();
     void authFailure_clearsSessionPasswordAndReprompts();
     void endToEnd_browseScanLoadAndMarkRemoteImages();
+    void remoteScanDeliversFirstBatchBeforeEndOfDirectory();
+    void concurrentImageReadsShareTheTransfer();
     void realOpenSshSftpServer_ifAvailable();
 };
 
@@ -361,6 +365,110 @@ void tst_SshService::endToEnd_browseScanLoadAndMarkRemoteImages()
     QVERIFY(listModel.setMarkAt(0, QStringLiteral("A")));
     QCOMPARE(listModel.markAt(0), QStringLiteral("A"));
     QCOMPARE(markManager.markForImage(datasetUri, img0Uri), QStringLiteral("A"));
+}
+
+void tst_SshService::remoteScanDeliversFirstBatchBeforeEndOfDirectory()
+{
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    for (int i = 0; i < 10; ++i) {
+        QFile file(root.filePath(QString::number(i) + QStringLiteral(".jpg")));
+        QVERIFY(file.open(QIODevice::WriteOnly));
+    }
+
+    int readDirRequests = 0;
+    SshBackend backend;
+    backend.setTransportFactory([&](const auto &, const auto &, auto *) {
+        SshBackend::CustomTransport transport;
+        auto device = std::make_unique<MockSftpDevice>(root.path());
+        device->setPacketObserver([&](quint8 type) {
+            if (type == 12) {
+                ++readDirRequests;
+            }
+        });
+        transport.device = std::move(device);
+        return transport;
+    });
+    SshServerConfig server;
+    server.id = QStringLiteral("scan-test");
+    server.host = QStringLiteral("test.invalid");
+    server.username = QStringLiteral("test");
+    backend.upsertServer(server);
+
+    FileUtils::ScanOptions options;
+    options.initialBatchSize = 3;
+    options.batchSize = 4;
+    int requestsAtFirstBatch = 0;
+    int received = 0;
+    QString error;
+    backend.scanImagesBatched(SshPath::make(server.id, QStringLiteral("~/")), options,
+        [&](const auto &batch, bool initial) {
+            if (initial) {
+                requestsAtFirstBatch = readDirRequests;
+            }
+            received += batch.size();
+        }, {}, {}, &error);
+
+    QVERIFY2(error.isEmpty(), qPrintable(error));
+    QCOMPARE(received, 10);
+    QVERIFY(requestsAtFirstBatch > 0);
+    QVERIFY(readDirRequests > requestsAtFirstBatch);
+}
+
+void tst_SshService::concurrentImageReadsShareTheTransfer()
+{
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    const QByteArray source(64 * 1024, 'a');
+    QFile file(root.filePath(QStringLiteral("photo.jpg")));
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    QCOMPARE(file.write(source), source.size());
+    file.close();
+
+    QSemaphore fileOpened;
+    QSemaphore finishOpen;
+    std::atomic<int> openCount{0};
+    SshBackend backend;
+    backend.setTransportFactory([&](const auto &, const auto &, auto *) {
+        SshBackend::CustomTransport transport;
+        auto device = std::make_unique<MockSftpDevice>(root.path());
+        device->setPacketObserver([&](quint8 type) {
+            if (type == 3 && openCount.fetch_add(1) == 0) {
+                fileOpened.release();
+                finishOpen.tryAcquire(1, 5000);
+            }
+        });
+        transport.device = std::move(device);
+        return transport;
+    });
+    SshServerConfig server;
+    server.id = QStringLiteral("read-test");
+    server.host = QStringLiteral("test.invalid");
+    server.username = QStringLiteral("test");
+    backend.upsertServer(server);
+    const auto path = SshPath::make(server.id, QStringLiteral("~/photo.jpg"));
+    QSemaphore secondStarting;
+    QThreadPool clients;
+    clients.setMaxThreadCount(2);
+    const auto read = [&] {
+        const auto cancelled = std::make_shared<std::atomic_bool>(false);
+        QByteArray bytes;
+        backend.readImageBytes(path, &bytes, cancelled);
+        return bytes;
+    };
+
+    const auto first = QtConcurrent::run(&clients, read);
+    QVERIFY(fileOpened.tryAcquire(1, 5000));
+    auto second = QtConcurrent::run(&clients, [&] {
+        secondStarting.release();
+        return read();
+    });
+    QVERIFY(secondStarting.tryAcquire(1, 5000));
+    QTest::qWait(100);
+    finishOpen.release();
+    QCOMPARE(first.result(), source);
+    QCOMPARE(second.result(), source);
+    QCOMPARE(openCount.load(), 1);
 }
 
 void tst_SshService::realOpenSshSftpServer_ifAvailable()

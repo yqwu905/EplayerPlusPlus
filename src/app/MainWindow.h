@@ -45,6 +45,7 @@ class MainWindow : public QMainWindow
 public:
     explicit MainWindow(QWidget *parent = nullptr);
     ~MainWindow() override;
+    void startAutomaticUpdates();
 
 private:
     void setupUi();
@@ -78,6 +79,8 @@ private:
     QStackedWidget *m_browseStack = nullptr;
     QStackedWidget *m_compareStack = nullptr;
     QTabBar *m_pages = nullptr;
+    QWidget *m_pageBar = nullptr;
+    class UpdateDialog *m_updateDialog = nullptr;
     VideoBrowserPanel *m_videoBrowser = nullptr;
     VideoComparePanel *m_videoCompare = nullptr;
     QAction *m_fullScreenAction = nullptr;

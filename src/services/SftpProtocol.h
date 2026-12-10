@@ -10,6 +10,7 @@
 #include <QVector>
 
 #include <atomic>
+#include <functional>
 #include <memory>
 
 /**
@@ -72,7 +73,8 @@ public:
                        QVector<SftpEntry> *entriesOut,
                        bool resolveSymlinks = true,
                        QString *error = nullptr,
-                       const std::shared_ptr<std::atomic_bool> &cancelToken = {});
+                       const std::shared_ptr<std::atomic_bool> &cancelToken = {},
+                       const std::function<void(const SftpEntry &)> &onEntry = {});
 
     bool readFile(const QString &remotePath,
                   QByteArray *dataOut,

@@ -11,6 +11,7 @@
 #include <QFileInfo>
 #include <QDir>
 #include <QSaveFile>
+#include <QRegularExpression>
 #include <QStandardPaths>
 #include <QCryptographicHash>
 #include <QDeadlineTimer>
@@ -27,6 +28,48 @@ constexpr int kPriorityVisible = 2;
 constexpr int kMaxPendingDiskWrites = 16;
 constexpr qint64 kMaxPendingDiskWriteBytes = 32LL * 1024LL * 1024LL;
 constexpr qint64 kDiskCacheBudgetBytes = 512LL * 1024LL * 1024LL;
+}
+
+void ImageLoader::CancellationState::updateKeepPaths(const QSet<QString> &paths)
+{
+    QMutexLocker locker(&keepMutex);
+    keepPaths = paths;
+    for (const auto &request : std::as_const(remoteRequests)) {
+        if (!paths.contains(request.first)) {
+            request.second->store(true, std::memory_order_relaxed);
+        }
+    }
+    generation.fetch_add(1, std::memory_order_release);
+}
+
+std::shared_ptr<std::atomic_bool> ImageLoader::CancellationState::startRemoteRequest(
+    const QString &path, quint64 token)
+{
+    if (!SshPath::isSshPath(path)) {
+        return {};
+    }
+    auto cancelled = std::make_shared<std::atomic_bool>(false);
+    QMutexLocker locker(&keepMutex);
+    remoteRequests.insert(token, {path, cancelled});
+    return cancelled;
+}
+
+void ImageLoader::CancellationState::finishRemoteRequest(quint64 token)
+{
+    QMutexLocker locker(&keepMutex);
+    remoteRequests.remove(token);
+}
+
+void ImageLoader::cancelUnusedRemoteReads()
+{
+    std::shared_ptr<SshBackend> backend;
+    {
+        QMutexLocker locker(&m_cacheMutex);
+        backend = m_sshBackend;
+    }
+    if (backend) {
+        backend->cancelUnusedImageReads();
+    }
 }
 
 ImageLoader::ImageLoader(QObject *parent)
@@ -67,16 +110,9 @@ ImageLoader::~ImageLoader()
     // Shutdown is an unconditional cancellation boundary: the normal keep-set
     // semantics must not preserve visible/selected paths while the destructor is
     // waiting for the pools to drain.
-    {
-        QMutexLocker locker(&m_thumbnailCancel->keepMutex);
-        m_thumbnailCancel->keepPaths.clear();
-    }
-    {
-        QMutexLocker locker(&m_imageCancel->keepMutex);
-        m_imageCancel->keepPaths.clear();
-    }
-    m_thumbnailCancel->generation.fetch_add(1, std::memory_order_release);
-    m_imageCancel->generation.fetch_add(1, std::memory_order_release);
+    m_thumbnailCancel->updateKeepPaths({});
+    m_imageCancel->updateKeepPaths({});
+    cancelUnusedRemoteReads();
 
     // Drop every queued runnable before waiting so the three pools share one
     // shutdown deadline rather than each adding its own timeout. Workers capture
@@ -254,6 +290,8 @@ void ImageLoader::processQueue()
     while (true) {
         ThumbnailRequest request;
         bool hasRequest = false;
+        QString thumbnailServer;
+        QImage cachedOriginal;
         int capturedGeneration = 0;
 
         {
@@ -262,8 +300,10 @@ void ImageLoader::processQueue()
                 return;
             }
 
-            auto tryDequeue = [this, &request, &hasRequest](QQueue<ThumbnailRequest> &queue) {
-                while (!queue.isEmpty()) {
+            auto tryDequeue = [this, &request, &hasRequest, &thumbnailServer](QQueue<ThumbnailRequest> &queue) {
+                // Leave one of the three SFTP channels available to selected images
+                // and directory browsing.
+                for (qsizetype remaining = queue.size(); remaining > 0; --remaining) {
                     ThumbnailRequest candidate = queue.dequeue();
                     auto pendingIt = m_pendingRequests.constFind(candidate.key);
                     if (pendingIt == m_pendingRequests.constEnd()) {
@@ -273,7 +313,13 @@ void ImageLoader::processQueue()
                         pendingIt->token != candidate.token) {
                         continue;
                     }
-                    request = candidate;
+                    const auto server = SshPath::parse(candidate.imagePath).serverId;
+                    if (m_activeRemoteThumbnails.value(server) >= 2) {
+                        queue.enqueue(std::move(candidate));
+                        continue;
+                    }
+                    thumbnailServer = server;
+                    request = std::move(candidate);
                     hasRequest = true;
                     return;
                 }
@@ -291,6 +337,13 @@ void ImageLoader::processQueue()
             }
 
             ++m_activeLoads;
+            if (!thumbnailServer.isEmpty()) {
+                ++m_activeRemoteThumbnails[thumbnailServer];
+                const auto original = m_imageIndex.constFind(request.imagePath);
+                if (original != m_imageIndex.cend()) {
+                    cachedOriginal = original.value()->image;
+                }
+            }
             m_activeThumbnailRequests.insert(request.key, request.token);
             capturedGeneration = m_thumbnailCancel->generation.load(std::memory_order_acquire);
         }
@@ -300,6 +353,7 @@ void ImageLoader::processQueue()
         // the expensive decode it consults the live generation / keep-set
         // and self-aborts so fast folder switches don't burn CPU.
         auto cancelState = m_thumbnailCancel;
+        const auto remoteCancel = cancelState->startRemoteRequest(request.imagePath, request.token);
         std::shared_ptr<SshBackend> sshBackend;
         {
             QMutexLocker locker(&m_cacheMutex);
@@ -307,7 +361,7 @@ void ImageLoader::processQueue()
         }
 
         auto future = QtConcurrent::run(m_decodePool.get(),
-                                        [request, cancelState, capturedGeneration, sshBackend]() {
+                                        [request, cancelState, capturedGeneration, sshBackend, remoteCancel, cachedOriginal]() {
             const auto makeResult = [&request](const QImage &img,
                                                const QDateTime &mod,
                                                bool fromDisk,
@@ -351,7 +405,7 @@ void ImageLoader::processQueue()
                 if (isSsh) {
                     if (sshBackend) {
                         SftpEntry entry;
-                        if (sshBackend->statPath(request.imagePath, &entry)) {
+                        if (sshBackend->statPath(request.imagePath, &entry, nullptr, remoteCancel)) {
                             modifiedUtc = entry.modifiedUtc;
                         }
                     }
@@ -380,10 +434,13 @@ void ImageLoader::processQueue()
                 ? Qt::SmoothTransformation
                 : Qt::FastTransformation;
             QImage generated;
-            if (isSsh) {
+            if (!cachedOriginal.isNull()) {
+                generated = ImageUtils::generateThumbnail(
+                    cachedOriginal, request.thumbnailSize, mode, request.ignoreColorProfile);
+            } else if (isSsh) {
                 if (sshBackend) {
                     QByteArray remoteBytes;
-                    if (sshBackend->readFileBytes(request.imagePath, &remoteBytes) &&
+                    if (sshBackend->readImageBytes(request.imagePath, &remoteBytes, remoteCancel) &&
                         !isCancelled()) {
                         generated = ImageUtils::generateThumbnailFromData(
                             remoteBytes, request.thumbnailSize, mode,
@@ -403,11 +460,14 @@ void ImageLoader::processQueue()
                                        bool, bool, bool, bool, quint64>;
         auto *watcher = new QFutureWatcher<ResultTuple>(this);
         connect(watcher, &QFutureWatcher<ResultTuple>::finished, this,
-                [this, watcher]() {
+                [this, watcher, thumbnailServer, remoteCancel, diskGeneration = m_diskCacheGeneration]() {
                     auto [key, imagePath, thumbnailSize, thumbnail, modifiedUtc,
                           highQuality, ignoreColorProfile, fromDisk, workerCancelled,
                           completedToken] = watcher->result();
                     watcher->deleteLater();
+                    if (remoteCancel) {
+                        m_thumbnailCancel->finishRemoteRequest(completedToken);
+                    }
 
                     bool cancelledBeforeEmit = false;
                     bool shouldPersist = false;
@@ -444,6 +504,9 @@ void ImageLoader::processQueue()
                             m_activeThumbnailRequests.remove(key);
                         }
                         m_activeLoads = qMax(0, m_activeLoads - 1);
+                        if (!thumbnailServer.isEmpty() && --m_activeRemoteThumbnails[thumbnailServer] == 0) {
+                            m_activeRemoteThumbnails.remove(thumbnailServer);
+                        }
                         auto currentIt = m_pendingRequests.constFind(key);
                         if (ownsActive && currentIt != m_pendingRequests.constEnd()) {
                             enqueueRequestUnlocked(*currentIt);
@@ -457,7 +520,7 @@ void ImageLoader::processQueue()
                                   highQuality,
                                   ignoreColorProfile,
                                   cancelledBeforeEmit);
-                    if (shouldPersist) {
+                    if (shouldPersist && diskGeneration == m_diskCacheGeneration) {
                         scheduleDiskThumbnailWrite(imagePath, thumbnailSize,
                                                    modifiedUtc, thumbnail,
                                                    highQuality, ignoreColorProfile);
@@ -514,7 +577,9 @@ void ImageLoader::requestImageBatch(const QStringList &imagePaths)
 void ImageLoader::prefetchImages(const QStringList &imagePaths)
 {
     for (const QString &path : imagePaths) {
-        enqueueImageRequest(path, kPriorityPrefetch, false);
+        if (!SshPath::isSshPath(path)) {
+            enqueueImageRequest(path, kPriorityPrefetch, false);
+        }
     }
 }
 
@@ -635,6 +700,7 @@ void ImageLoader::processImageQueue()
         }
 
         auto cancelState = m_imageCancel;
+        const auto remoteCancel = cancelState->startRemoteRequest(request.imagePath, request.token);
         std::shared_ptr<SshBackend> sshBackend;
         {
             QMutexLocker locker(&m_cacheMutex);
@@ -645,7 +711,7 @@ void ImageLoader::processImageQueue()
         const bool ignoreColorProfile = m_ignoreColorProfile.load(std::memory_order_acquire);
         auto future = QtConcurrent::run(m_imageDecodePool.get(),
                                         [request, cancelState, capturedGeneration,
-                                         ignoreColorProfile, sshBackend]() {
+                                         ignoreColorProfile, sshBackend, remoteCancel]() {
             const auto isCancelled = [&]() {
                 if (capturedGeneration ==
                     cancelState->generation.load(std::memory_order_acquire)) {
@@ -662,7 +728,7 @@ void ImageLoader::processImageQueue()
             if (SshPath::isSshPath(request.imagePath)) {
                 if (sshBackend) {
                     QByteArray remoteBytes;
-                    if (sshBackend->readFileBytes(request.imagePath, &remoteBytes) &&
+                    if (sshBackend->readImageBytes(request.imagePath, &remoteBytes, remoteCancel) &&
                         !isCancelled()) {
                         image = ImageUtils::decodeImageFromData(remoteBytes, ignoreColorProfile);
                     }
@@ -687,7 +753,7 @@ void ImageLoader::processImageQueue()
         using ImageResult = std::tuple<QImage, bool, bool, quint64>;
         auto *watcher = new QFutureWatcher<ImageResult>(this);
         connect(watcher, &QFutureWatcher<ImageResult>::finished, this,
-                [this, watcher, request]() {
+                [this, watcher, request, remoteCancel]() {
                     const ImageResult result = watcher->result();
                     watcher->deleteLater();
 
@@ -695,6 +761,9 @@ void ImageLoader::processImageQueue()
                     const bool workerCancelled = std::get<1>(result);
                     const bool usedIgnoreColorProfile = std::get<2>(result);
                     const quint64 completedToken = std::get<3>(result);
+                    if (remoteCancel) {
+                        m_imageCancel->finishRemoteRequest(completedToken);
+                    }
 
                     // The full-image cache is keyed by path only, so a result
                     // produced under a since-changed color-profile policy would
@@ -866,6 +935,34 @@ void ImageLoader::clearCache()
     m_currentImageCacheBytes = 0;
 }
 
+QFuture<ImageLoader::DiskCacheClearResult> ImageLoader::clearDiskThumbnailCache()
+{
+    ++m_diskCacheGeneration;
+    return QtConcurrent::run(m_diskCachePool.get(), [] {
+        DiskCacheClearResult result;
+        const QString root = cacheRootDir();
+        if (root.isEmpty()) {
+            return result;
+        }
+
+        static const QRegularExpression thumbnailName(QStringLiteral(R"(\A[0-9a-f]{40}\.png\z)"));
+        const QDir dir(root);
+        const auto entries = dir.entryInfoList({QStringLiteral("*.png")},
+                                               QDir::Files | QDir::NoSymLinks);
+        for (const QFileInfo &entry : entries) {
+            if (!thumbnailName.match(entry.fileName()).hasMatch()) {
+                continue;
+            }
+            if (QFile::remove(entry.absoluteFilePath())) {
+                result.bytesRemoved += entry.size();
+            } else if (QFileInfo::exists(entry.absoluteFilePath())) {
+                ++result.filesNotRemoved;
+            }
+        }
+        return result;
+    });
+}
+
 void ImageLoader::setMaxCacheSize(int maxSize)
 {
     m_maxCacheSize = qMax(1, maxSize);
@@ -925,15 +1022,8 @@ void ImageLoader::cancelThumbnailRequestsExcept(const QSet<QString> &keepPaths)
         }
     }
 
-    // Update the shared cancellation state. Workers that captured an
-    // older generation observe the new keep set under cancelState->keepMutex.
-    {
-        QMutexLocker locker(&m_thumbnailCancel->keepMutex);
-        m_thumbnailCancel->keepPaths = keepPaths;
-    }
-    // Release-ordered bump so workers that see the new generation also
-    // see the new keep set on the next load.
-    m_thumbnailCancel->generation.fetch_add(1, std::memory_order_release);
+    m_thumbnailCancel->updateKeepPaths(keepPaths);
+    cancelUnusedRemoteReads();
 }
 
 void ImageLoader::cancelAllThumbnailRequests()
@@ -968,11 +1058,8 @@ void ImageLoader::cancelImageRequestsExcept(const QSet<QString> &keepPaths)
         }
     }
 
-    {
-        QMutexLocker locker(&m_imageCancel->keepMutex);
-        m_imageCancel->keepPaths = keepPaths;
-    }
-    m_imageCancel->generation.fetch_add(1, std::memory_order_release);
+    m_imageCancel->updateKeepPaths(keepPaths);
+    cancelUnusedRemoteReads();
 }
 
 bool ImageLoader::ignoreColorProfile() const
@@ -1023,16 +1110,9 @@ void ImageLoader::setIgnoreColorProfile(bool enabled)
     // Policy changes cancel old work unconditionally. Reusing the viewport keep
     // sets here would let an old-policy decode for a visible/current path run to
     // completion and block its fresh replacement behind the active-token guard.
-    {
-        QMutexLocker locker(&m_thumbnailCancel->keepMutex);
-        m_thumbnailCancel->keepPaths.clear();
-    }
-    {
-        QMutexLocker locker(&m_imageCancel->keepMutex);
-        m_imageCancel->keepPaths.clear();
-    }
-    m_thumbnailCancel->generation.fetch_add(1, std::memory_order_release);
-    m_imageCancel->generation.fetch_add(1, std::memory_order_release);
+    m_thumbnailCancel->updateKeepPaths({});
+    m_imageCancel->updateKeepPaths({});
+    cancelUnusedRemoteReads();
 }
 
 void ImageLoader::setSshService(SshService *sshService)
@@ -1232,19 +1312,24 @@ QString ImageLoader::cacheRootDir()
             }
         }
 
-        return QDir::tempPath();
+        return QString{};
     }();
     return root;
 }
 
 QString ImageLoader::cachePathForKey(const QString &cacheKey)
 {
-    return QDir(cacheRootDir()).filePath(cacheKey + QStringLiteral(".png"));
+    const QString root = cacheRootDir();
+    return root.isEmpty() ? QString{} : QDir(root).filePath(cacheKey + QStringLiteral(".png"));
 }
 
 void ImageLoader::pruneDiskCache(qint64 byteBudget, bool respectMaintenanceStamp)
 {
-    const QDir dir(cacheRootDir());
+    const QString root = cacheRootDir();
+    if (root.isEmpty()) {
+        return;
+    }
+    const QDir dir(root);
     const QString stampPath = dir.filePath(QStringLiteral(".maintenance"));
     const QFileInfo stampInfo(stampPath);
     if (respectMaintenanceStamp && stampInfo.exists() &&
@@ -1306,6 +1391,9 @@ QImage ImageLoader::tryLoadDiskCachedThumbnail(const QString &imagePath,
     const QString cacheKey = makeCacheKey(imagePath, thumbnailSize, lastModifiedUtc, highQuality,
                                           ignoreColorProfile);
     const QString cachePath = cachePathForKey(cacheKey);
+    if (cachePath.isEmpty()) {
+        return {};
+    }
     QImage cached(cachePath);
     if (cached.isNull()) {
         return QImage();
@@ -1327,6 +1415,9 @@ void ImageLoader::persistDiskThumbnail(const QString &imagePath,
     const QString cacheKey = makeCacheKey(imagePath, thumbnailSize, lastModifiedUtc, highQuality,
                                           ignoreColorProfile);
     const QString path = cachePathForKey(cacheKey);
+    if (path.isEmpty()) {
+        return;
+    }
     QFileInfo fi(path);
     QDir().mkpath(fi.absolutePath());
 
