@@ -14,6 +14,29 @@
 namespace FluentStyle
 {
 
+QString compareHeaderIconButtonStyle()
+{
+    return QStringLiteral(
+        "QPushButton {"
+        "  border: 1px solid transparent;"
+        "  border-radius: 5px;"
+        "  background-color: transparent;"
+        "  color: palette(button-text);"
+        "  font-weight: 600;"
+        "  padding: 0px;"
+        "}"
+        "QPushButton:hover {"
+        "  background-color: palette(alternate-base);"
+        "  border-color: palette(dark);"
+        "  color: palette(window-text);"
+        "}"
+        "QPushButton:pressed {"
+        "  background-color: palette(midlight);"
+        "  border-color: #0078D4;"
+        "  color: palette(link);"
+        "}");
+}
+
 void styleCompareNameLabel(QLabel *label)
 {
     label->setTextFormat(Qt::PlainText);

@@ -83,29 +83,6 @@ QString compareCellContainerStyle(bool current)
         .arg(current ? QStringLiteral("#0078D4") : QStringLiteral("transparent"));
 }
 
-QString headerIconButtonStyle()
-{
-    return QStringLiteral(
-        "QPushButton {"
-        "  border: 1px solid transparent;"
-        "  border-radius: 5px;"
-        "  background-color: transparent;"
-        "  color: palette(button-text);"
-        "  font-weight: 600;"
-        "  padding: 0px;"
-        "}"
-        "QPushButton:hover {"
-        "  background-color: palette(alternate-base);"
-        "  border-color: palette(dark);"
-        "  color: palette(window-text);"
-        "}"
-        "QPushButton:pressed {"
-        "  background-color: palette(midlight);"
-        "  border-color: #0078D4;"
-        "  color: palette(link);"
-        "}");
-}
-
 QByteArray encodeFolderOrderDragIndex(int index)
 {
     QByteArray payload;
@@ -1377,7 +1354,7 @@ ComparePanel::ImageCell ComparePanel::createCell(const QString &folderPath)
     cell.headerLabel->installEventFilter(this);
     identityRow->addWidget(cell.headerLabel, 1);
 
-    const QString iconButtonStyle = headerIconButtonStyle();
+    const QString iconButtonStyle = FluentStyle::compareHeaderIconButtonStyle();
     QWidget *cellContainer = cell.container;
 
     auto createRotateButton = [this, headerWidget, cellContainer, &iconButtonStyle](

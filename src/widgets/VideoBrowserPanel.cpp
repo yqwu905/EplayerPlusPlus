@@ -403,9 +403,11 @@ void VideoBrowserPanel::removeFolder(QWidget *widget)
     if (m_nameAnchor == column->id) {
         m_nameAnchor = 0;
     }
+    const auto id = column->id;
     m_columns.erase(column);
     m_layout->removeWidget(widget);
     widget->hide();
     widget->deleteLater();
+    emit columnRemoved(id);
     emitSelection();
 }

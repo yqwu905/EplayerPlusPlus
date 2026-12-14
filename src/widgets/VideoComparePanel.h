@@ -2,6 +2,7 @@
 #define VIDEOCOMPAREPANEL_H
 
 #include <QElapsedTimer>
+#include <QHash>
 #include <QList>
 #include <QWidget>
 
@@ -29,6 +30,7 @@ public:
     QAction *soloAction() const { return m_soloAction; }
     void setVideos(const QList<VideoSelection> &videos);
     void setNamesVisible(bool visible);
+    void removeColumnName(quint64 columnId);
     void setVideoInformationVisible(bool visible);
     void setMagnifierEnabled(bool enabled);
     void setMagnifierParameters(double magnification, double size);
@@ -46,14 +48,20 @@ private:
     struct Track {
         quint64 columnId;
         QString path;
+        QString folderName;
         QWidget *card;
         QLabel *title;
+        QWidget *header;
+        QLabel *headerLabel;
         VideoViewport *viewport;
         QMediaPlayer *player;
         QAudioOutput *audio;
     };
 
     Track createTrack(const VideoSelection &video);
+    QString displayName(const Track &track) const;
+    void updateTrackLabels(int index);
+    void renameTrack(quint64 columnId);
     void rebuildGrid();
     void setSoloTrack(QMediaPlayer *player);
     void selectTrack(QMediaPlayer *player);
@@ -69,6 +77,7 @@ private:
     qint64 duration() const;
 
     QList<Track> m_tracks;
+    QHash<quint64, QString> m_customNames;
     QWidget *m_controls;
     QGridLayout *m_grid;
     QLabel *m_empty;
@@ -91,6 +100,7 @@ private:
     double m_magnification = 3.0;
     double m_magnifierSize = 160.0;
     bool m_namesVisible = false;
+    bool m_fullScreen = false;
     bool m_informationVisible = false;
     bool m_magnifierEnabled = false;
     bool m_resumeAfterScrub = false;

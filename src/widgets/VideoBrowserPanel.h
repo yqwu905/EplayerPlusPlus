@@ -32,6 +32,7 @@ public:
 
 signals:
     void selectionChanged(const QList<VideoSelection> &videos);
+    void columnRemoved(quint64 id);
 
 private:
     struct Column {

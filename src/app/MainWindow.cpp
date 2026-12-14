@@ -842,6 +842,8 @@ void MainWindow::setupConnections()
     });
     connect(m_videoBrowser, &VideoBrowserPanel::selectionChanged,
             m_videoCompare, &VideoComparePanel::setVideos);
+    connect(m_videoBrowser, &VideoBrowserPanel::columnRemoved,
+            m_videoCompare, &VideoComparePanel::removeColumnName);
     connect(m_videoCompare, &VideoComparePanel::fullScreenRequested, m_fullScreenAction, &QAction::trigger);
     connect(m_videoCompare, &VideoComparePanel::singleVideoFullScreenRequested, this, [this] {
         m_fullScreenAction->setChecked(true);

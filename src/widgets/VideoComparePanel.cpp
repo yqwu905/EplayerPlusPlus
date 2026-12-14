@@ -8,9 +8,13 @@
 
 #include <QAudioOutput>
 #include <QComboBox>
+#include <QDir>
 #include <QFileInfo>
 #include <QGridLayout>
+#include <QHBoxLayout>
+#include <QInputDialog>
 #include <QLabel>
+#include <QPushButton>
 #include <QLocale>
 #include <QMediaMetaData>
 #include <QVideoFrame>
@@ -30,12 +34,6 @@
 
 namespace
 {
-QString trackTitle(const QString &folder, const QString &path)
-{
-    const QString name = QFileInfo(folder).fileName();
-    return QStringLiteral("%1 · %2").arg(name.isEmpty() ? folder : name, QFileInfo(path).fileName());
-}
-
 QString playbackTime(qint64 ms)
 {
     const qint64 seconds = ms / 1000;
@@ -305,13 +303,37 @@ VideoComparePanel::Track VideoComparePanel::createTrack(const VideoSelection &vi
     card->setObjectName(QStringLiteral("videoCard"));
     auto *layout = new QGridLayout(card);
     layout->setContentsMargins(2, 2, 2, 2);
+    layout->setRowStretch(1, 1);
+    auto *header = new QWidget(card);
+    header->setObjectName(QStringLiteral("videoCellHeader"));
+    header->setStyleSheet(QStringLiteral("QWidget#videoCellHeader { background-color: palette(base); }"));
+    auto *headerLayout = new QHBoxLayout(header);
+    headerLayout->setContentsMargins(4, 0, 4, 0);
+    auto *headerLabel = new QLabel(header);
+    headerLabel->setTextFormat(Qt::PlainText);
+    headerLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    auto *rename = new QPushButton(header);
+    rename->setObjectName(QStringLiteral("videoCellRenameButton"));
+    rename->setIcon(FluentStyle::icon(FluentStyle::Icon::Edit));
+    rename->setIconSize(QSize(14, 14));
+    rename->setFixedSize(24, 24);
+    rename->setAccessibleName(tr("Rename Comparison Grid"));
+    rename->setToolTip(tr("Rename this comparison grid"));
+    rename->setCursor(Qt::PointingHandCursor);
+    rename->setStyleSheet(FluentStyle::compareHeaderIconButtonStyle());
+    connect(rename, &QPushButton::clicked, this, [this, id = video.columnId] { renameTrack(id); });
+    headerLayout->addWidget(headerLabel, 1);
+    headerLayout->addWidget(rename);
+    layout->addWidget(header, 0, 0);
+    header->setVisible(!m_fullScreen);
+
     auto *player = new QMediaPlayer(card);
     auto *audio = new QAudioOutput(card);
     audio->setMuted(true);
     player->setAudioOutput(audio);
     player->setPlaybackRate(m_rate);
     auto *viewport = new VideoViewport(card, player, this);
-    layout->addWidget(viewport, 0, 0);
+    layout->addWidget(viewport, 1, 0);
     auto *overlay = new QWidget(card);
     overlay->setAttribute(Qt::WA_TransparentForMouseEvents);
     auto *annotationLayout = new QVBoxLayout(overlay);
@@ -323,7 +345,7 @@ VideoComparePanel::Track VideoComparePanel::createTrack(const VideoSelection &vi
     FluentStyle::styleCompareNameLabel(title);
     annotationLayout->addWidget(title);
     annotationLayout->addStretch();
-    layout->addWidget(overlay, 0, 0);
+    layout->addWidget(overlay, 1, 0);
     title->setVisible(m_namesVisible);
     viewport->setInformationTopInset(m_namesVisible ? 64 : 0);
     viewport->setInformationVisible(m_informationVisible);
@@ -386,7 +408,9 @@ VideoComparePanel::Track VideoComparePanel::createTrack(const VideoSelection &vi
         }
         updateControls();
     });
-    return {video.columnId, {}, card, title, viewport, player, audio};
+    const QString folderName = QDir(video.folder).dirName();
+    return {video.columnId, {}, folderName.isEmpty() ? video.folder : folderName, card, title,
+            header, headerLabel, viewport, player, audio};
 }
 
 void VideoComparePanel::setVideos(const QList<VideoSelection> &videos)
@@ -441,20 +465,19 @@ void VideoComparePanel::setVideos(const QList<VideoSelection> &videos)
     for (int i = 0; i < m_tracks.size(); ++i) {
         auto &track = m_tracks[i];
         const auto &video = videos.at(i);
-        m_audioTrack->addItem(trackTitle(video.folder, video.path));
+        m_audioTrack->addItem(QString());
         if (track.player == audioPlayer) {
             newAudioIndex = i + 1;
         }
         if (track.path != video.path || track.player->error() != QMediaPlayer::NoError) {
             track.path = video.path;
-            track.title->setText(QFileInfo(video.folder).fileName().isEmpty()
-                                 ? video.folder : QFileInfo(video.folder).fileName());
             track.viewport->setToolTip(video.path);
             if (track.player->source() == QUrl::fromLocalFile(video.path)) {
                 track.player->setSource({});
             }
             track.player->setSource(QUrl::fromLocalFile(video.path));
         }
+        updateTrackLabels(i);
     }
     m_audioTrack->setCurrentIndex(newAudioIndex);
 
@@ -477,6 +500,61 @@ void VideoComparePanel::setVideos(const QList<VideoSelection> &videos)
             m_playOnLoad = true;
         }
     }
+}
+
+QString VideoComparePanel::displayName(const Track &track) const
+{
+    return m_customNames.value(track.columnId, track.folderName);
+}
+
+void VideoComparePanel::updateTrackLabels(int index)
+{
+    const auto &track = m_tracks.at(index);
+    const QString name = displayName(track);
+    const auto fileName = QFileInfo(track.path).fileName();
+    track.title->setText(name);
+    track.headerLabel->setText(QStringLiteral("%1\n%2").arg(fileName, name));
+    track.headerLabel->setToolTip(QStringLiteral("%1\n%2").arg(name, track.path));
+    m_audioTrack->setItemText(index + 1, QStringLiteral("%1 · %2").arg(name, fileName));
+}
+
+void VideoComparePanel::renameTrack(quint64 columnId)
+{
+    QString currentName;
+    for (const auto &track : std::as_const(m_tracks)) {
+        if (track.columnId == columnId) {
+            currentName = displayName(track);
+            break;
+        }
+    }
+    if (currentName.isEmpty()) {
+        return;
+    }
+
+    bool accepted = false;
+    const QString name = QInputDialog::getText(
+        this, tr("Rename Comparison Grid"), tr("Grid name:"),
+        QLineEdit::Normal, currentName, &accepted).trimmed();
+    if (!accepted) {
+        return;
+    }
+
+    for (int index = 0; index < m_tracks.size(); ++index) {
+        if (m_tracks.at(index).columnId == columnId) {
+            if (name.isEmpty()) {
+                m_customNames.remove(columnId);
+            } else {
+                m_customNames.insert(columnId, name);
+            }
+            updateTrackLabels(index);
+            return;
+        }
+    }
+}
+
+void VideoComparePanel::removeColumnName(quint64 columnId)
+{
+    m_customNames.remove(columnId);
 }
 
 void VideoComparePanel::setNamesVisible(bool visible)
@@ -722,6 +800,10 @@ void VideoComparePanel::updateAudio()
 
 void VideoComparePanel::setFullScreenControls(bool fullScreen)
 {
+    m_fullScreen = fullScreen;
+    for (const auto &track : std::as_const(m_tracks)) {
+        track.header->setVisible(!fullScreen);
+    }
     const int margin = fullScreen ? 0 : 16;
     layout()->setContentsMargins(margin, margin, margin, margin);
     if (!fullScreen && m_solo) {

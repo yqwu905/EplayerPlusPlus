@@ -5,6 +5,8 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QInputDialog>
+#include <QLineEdit>
 #include <QLabel>
 #include <QListWidget>
 #include <QLocale>
@@ -18,6 +20,7 @@
 #include <QStyleOptionSlider>
 #include <QTabBar>
 #include <QTemporaryDir>
+#include <QTimer>
 #include <QToolButton>
 #include <QVideoFrame>
 #include <QVideoSink>
@@ -35,6 +38,72 @@ class tst_VideoPage : public QObject
     Q_OBJECT
 
 private slots:
+    void videoLabelsFollowComparisonColumns()
+    {
+        const QString sample = QFINDTESTDATA("fixtures/video-sample.mp4");
+        QVERIFY(!sample.isEmpty());
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto secondClip = dir.filePath(QStringLiteral("next.mp4"));
+        QVERIFY(QFile::copy(sample, secondClip));
+
+        VideoComparePanel panel;
+        panel.resize(850, 480);
+        panel.show();
+        const VideoSelection left{1, dir.path(), sample};
+        const VideoSelection right{2, dir.path(), sample};
+        auto buttons = [&] { return panel.findChildren<QPushButton *>(QStringLiteral("videoCellRenameButton")); };
+        auto titles = [&] { return panel.findChildren<QLabel *>(QStringLiteral("compareImageNameOverlay")); };
+        panel.setVideos({left, right});
+        QCOMPARE(buttons().size(), 2);
+        QTRY_VERIFY(buttons().first()->isVisible());
+        const auto defaultName = QDir(dir.path()).dirName();
+        QCOMPARE(titles().first()->text(), defaultName);
+
+        auto rename = [](QPushButton *button, const QString &name, bool accept = true) {
+            QTimer::singleShot(0, button, [button, name, accept] {
+                auto *dialog = button->window()->findChild<QInputDialog *>();
+                if (!dialog) {
+                    return;
+                }
+                auto *edit = dialog->findChild<QLineEdit *>();
+                if (edit) {
+                    edit->setText(name);
+                }
+                dialog->done(accept && edit ? QDialog::Accepted : QDialog::Rejected);
+            });
+            button->click();
+        };
+
+        auto *player = panel.findChildren<QMediaPlayer *>().first();
+        QSignalSpy sourceChanges(player, &QMediaPlayer::sourceChanged);
+        rename(buttons().first(), QStringLiteral("  对照组  "));
+        QCOMPARE(sourceChanges.count(), 0);
+        QCOMPARE(titles().first()->text(), QStringLiteral("对照组"));
+        QCOMPARE(titles().last()->text(), defaultName);
+        auto *audio = panel.findChild<QComboBox *>(QStringLiteral("videoAudioSource"));
+        QVERIFY(audio);
+        QVERIFY(audio->itemText(1).startsWith(QStringLiteral("对照组")));
+        rename(buttons().first(), QStringLiteral("取消"), false);
+        QCOMPARE(titles().first()->text(), QStringLiteral("对照组"));
+
+        panel.setNamesVisible(true);
+        panel.setFullScreenControls(true);
+        QVERIFY(titles().first()->isVisible());
+        QVERIFY(!buttons().first()->isVisible());
+        panel.setFullScreenControls(false);
+        QTRY_VERIFY(buttons().first()->isVisible());
+
+        panel.setVideos({{left.columnId, left.folder, secondClip}, right});
+        QCOMPARE(titles().first()->text(), QStringLiteral("对照组"));
+        panel.setVideos({right});
+        QTRY_COMPARE(titles().size(), 1);
+        panel.setVideos({right, left});
+        QCOMPARE(titles().last()->text(), QStringLiteral("对照组"));
+        rename(buttons().last(), QStringLiteral("  "));
+        QCOMPARE(titles().last()->text(), defaultName);
+    }
+
     void videoPageSharesImageWorkflow()
     {
         QTemporaryDir temp;

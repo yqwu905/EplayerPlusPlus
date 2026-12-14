@@ -20,6 +20,7 @@ class QLabel;
 namespace FluentStyle
 {
 
+QString compareHeaderIconButtonStyle();
 void styleCompareNameLabel(QLabel *label);
 
 enum class Platform
