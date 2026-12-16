@@ -6,6 +6,8 @@
 #include "utils/SshConfigParser.h"
 
 #include <QDir>
+#include <QJsonDocument>
+#include <QSettings>
 #include <QElapsedTimer>
 #include <QLoggingCategory>
 #include <QFileInfo>
@@ -1154,7 +1156,8 @@ bool SshBackend::readFileBytes(const QString &sshFilePath,
                                QByteArray *bytesOut,
                                quint64 maxBytes,
                                QString *error,
-                               const std::shared_ptr<std::atomic_bool> &cancelToken)
+                               const std::shared_ptr<std::atomic_bool> &cancelToken,
+                               SftpEntry *metadata)
 {
     const SshPath::Parsed parsed = SshPath::parse(sshFilePath);
     if (!parsed.valid) {
@@ -1180,7 +1183,7 @@ bool SshBackend::readFileBytes(const QString &sshFilePath,
             if (resolved.isEmpty()) {
                 return false;
             }
-            return client.readFile(resolved, &data, maxBytes, opError, cancelToken);
+            return client.readFile(resolved, &data, maxBytes, opError, cancelToken, metadata);
         },
         error,
         cancelToken);
@@ -1192,6 +1195,26 @@ bool SshBackend::readFileBytes(const QString &sshFilePath,
         *bytesOut = std::move(data);
     }
     return true;
+}
+
+void SshBackend::rememberImageHeader(const QString &path, const QByteArray &bytes)
+{
+    QMutexLocker lock(&m_imageReadsMutex);
+    auto *header = new QByteArray(bytes.left(1024 * 1024));
+    m_headers.insert(path, header, int(header->size()));
+}
+
+QByteArray SshBackend::imageHeader(const QString &path)
+{
+    {
+        QMutexLocker lock(&m_imageReadsMutex);
+        if (const auto *header = m_headers.object(path))
+            return *header;
+    }
+    QByteArray bytes;
+    if (readFileBytes(path, &bytes, 1024 * 1024))
+        rememberImageHeader(path, bytes);
+    return bytes;
 }
 
 struct SshBackend::ImageRead {
@@ -1232,7 +1255,25 @@ bool SshBackend::readImageBytes(const QString &sshFilePath, QByteArray *bytesOut
     QElapsedTimer timer;
     timer.start();
     QByteArray bytes;
-    const bool ok = readFileBytes(sshFilePath, &bytes, 256ULL * 1024ULL * 1024ULL, nullptr, read->cancelled);
+    const auto generation = m_originalCache.generation();
+    SshServerConfig server;
+    QString path;
+    if (findServer(SshPath::serverId(sshFilePath), &server)) {
+        auto identity = server.toJson(false);
+        identity.insert(QStringLiteral("uri"), sshFilePath);
+        path = m_originalCache.pathFor(QJsonDocument(identity).toJson(QJsonDocument::Compact));
+    }
+    SftpEntry entry;
+    if (!path.isEmpty() && QFileInfo::exists(path) &&
+        statPath(sshFilePath, &entry, nullptr, read->cancelled))
+        bytes = m_originalCache.load(path, entry.size, entry.modifiedUtc);
+    bool ok = !bytes.isEmpty();
+    if (!ok && !read->cancelled->load()) {
+        ok = readFileBytes(sshFilePath, &bytes, 256ULL * 1024ULL * 1024ULL, nullptr,
+                           read->cancelled, &entry);
+        if (ok && quint64(bytes.size()) == entry.size && !read->cancelled->load())
+            m_originalCache.store(path, bytes, entry.modifiedUtc, generation);
+    }
     qCDebug(sshPerformance) << "Image transfer" << timer.elapsed() << "ms,"
                             << bytes.size() << "bytes, complete:" << ok;
 
@@ -1402,6 +1443,8 @@ SshService::SshService(SettingsManager *settingsManager, QObject *parent)
     , m_settingsManager(settingsManager)
     , m_backend(std::make_shared<SshBackend>())
 {
+    m_backend->originalCache().setLimit(
+        qBound(0, QSettings().value(QStringLiteral("ssh/cacheGiB"), 10).toInt(), 100) * (1LL << 30));
     loadFromSettings();
 }
 

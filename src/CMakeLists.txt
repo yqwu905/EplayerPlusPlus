@@ -66,6 +66,7 @@ set(SOURCES
     services/SftpProtocol.h
     services/SshAskPass.cpp
     services/SshAskPass.h
+    services/RemoteImageCache.cpp
     services/SshService.cpp
     services/SshService.h
     services/VlmAnnotationService.cpp
@@ -142,6 +143,7 @@ set(LIB_SOURCES
     services/SftpProtocol.h
     services/SshAskPass.cpp
     services/SshAskPass.h
+    services/RemoteImageCache.cpp
     services/SshService.cpp
     services/SshService.h
     services/VlmAnnotationService.cpp

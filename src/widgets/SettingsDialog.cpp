@@ -2,6 +2,10 @@
 #include "VlmProviderSettingsDialog.h"
 #include "services/ImageLoader.h"
 
+#include "services/SshService.h"
+#include <QSettings>
+#include <QSpinBox>
+#include <QtConcurrent/QtConcurrentRun>
 #include <QFutureWatcher>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -40,6 +44,49 @@ SettingsDialog::SettingsDialog(SettingsManager *settingsManager,
         cacheLayout->addWidget(description);
         cacheLayout->addWidget(clearButton, 0, Qt::AlignLeft);
         cacheLayout->addWidget(status);
+        if (auto backend = imageLoader->sshBackend()) {
+            auto *hint = new QLabel(tr("SSH 原图会以未加密的形式缓存在本机，按最近使用时间淘汰。"
+                                       "设为 0 可停止缓存，已保存的文件需单独清理。"), cachePage);
+            hint->setWordWrap(true);
+            cacheLayout->addSpacing(16);
+            cacheLayout->addWidget(hint);
+            auto *row = new QHBoxLayout;
+            auto *limit = new QSpinBox(cachePage);
+            limit->setObjectName(QStringLiteral("sshCacheLimit"));
+            limit->setRange(0, 100);
+            limit->setSpecialValueText(tr("关闭"));
+            limit->setSuffix(QStringLiteral(" GiB"));
+            limit->setValue(QSettings().value(QStringLiteral("ssh/cacheGiB"), 10).toInt());
+            auto *apply = new QPushButton(tr("应用上限"), cachePage);
+            auto *clear = new QPushButton(tr("清理 SSH 原图"), cachePage);
+            auto *feedback = new QLabel(cachePage);
+            row->addWidget(new QLabel(tr("SSH 原图缓存上限"), cachePage));
+            row->addWidget(limit);
+            row->addWidget(apply);
+            row->addWidget(clear);
+            row->addStretch();
+            cacheLayout->addLayout(row);
+            cacheLayout->addWidget(feedback);
+            connect(apply, &QPushButton::clicked, this, [backend, limit, feedback] {
+                QSettings().setValue(QStringLiteral("ssh/cacheGiB"), limit->value());
+                backend->originalCache().setLimit(limit->value() * (1LL << 30));
+                feedback->setText(tr("已应用。新的上限将在下次写入时生效。"));
+            });
+            connect(clear, &QPushButton::clicked, this, [this, backend, clear, feedback] {
+                clear->setEnabled(false);
+                feedback->setText(tr("正在清理 SSH 原图…"));
+                auto *watcher = new QFutureWatcher<RemoteImageCache::Result>(this);
+                connect(watcher, &QFutureWatcher<RemoteImageCache::Result>::finished, this,
+                        [clear, watcher, feedback] {
+                    const auto result = watcher->result();
+                    feedback->setText(tr("已清理 %1，未能删除 %2 个文件。")
+                        .arg(QLocale().formattedDataSize(result.bytesRemoved)).arg(result.filesNotRemoved));
+                    clear->setEnabled(true);
+                    watcher->deleteLater();
+                });
+                watcher->setFuture(QtConcurrent::run([backend] { return backend->originalCache().clear(); }));
+            });
+        }
         cacheLayout->addStretch();
         m_tabWidget->addTab(cachePage, tr("缓存"));
 

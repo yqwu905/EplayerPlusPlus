@@ -345,7 +345,7 @@ void ZoomableImageWidget::requestImageInformation()
         if (SshPath::isSshPath(path)) {
             QByteArray headerBytes;
             if (sshBackend) {
-                sshBackend->readFileBytes(path, &headerBytes, 1024ULL * 1024ULL);
+                headerBytes = sshBackend->imageHeader(path);
             }
             return readImageInformationFromData(headerBytes, image);
         }

@@ -213,6 +213,7 @@ private:
             return;
         }
 
+        if (m_packetObserver) m_packetObserver(type);
         switch (type) {
         case 16: {  // SSH_FXP_REALPATH
             QString reqPath;
@@ -267,7 +268,6 @@ private:
             break;
         }
         case 12: {  // SSH_FXP_READDIR
-            if (m_packetObserver) m_packetObserver(12);
             QByteArray handle;
             getBytes(payload, pos, handle);
             auto it = m_dirHandles.find(handle);
@@ -294,7 +294,6 @@ private:
             break;
         }
         case 3: {  // SSH_FXP_OPEN
-            if (m_packetObserver) m_packetObserver(3);
             ++m_readFileCount;
             QString reqPath;
             getString(payload, pos, reqPath);

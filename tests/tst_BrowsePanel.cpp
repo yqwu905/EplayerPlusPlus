@@ -22,6 +22,9 @@
 #include <algorithm>
 #include <utility>
 
+#include "MockSftpDevice.h"
+#include "services/SshService.h"
+#include "services/SettingsManager.h"
 #include "models/CompareSession.h"
 #include "models/ImageListModel.h"
 #include "services/ImageLoader.h"
@@ -52,6 +55,7 @@ private slots:
     void categoryFilter_altClickAnchorsFuzzyFileNameMatchesAcrossColumns();
     void categoryFilter_fuzzyLargeListUsesBoundedIndexAndPreservesTies();
     void selection_preloadsPreviousAndNextThreeImages();
+    void sshNavigation_prefetchesOnlyOneGroupInTravelDirection();
     void altMatchedNavigation_advancesAnchorAndRematchesOtherFolders();
     void independentNavigation_movesEachSelectedFolderSeparately();
     void folderSwap_reordersColumnsAndKeepsSelections();
@@ -921,6 +925,61 @@ void tst_BrowsePanel::selection_preloadsPreviousAndNextThreeImages()
     // Neighbor prefetch is deliberately silent: warming the cache must not
     // drive ComparePanel as though six new visible selections arrived.
     QCOMPARE(imageSpy.count(), 0);
+}
+
+void tst_BrowsePanel::sshNavigation_prefetchesOnlyOneGroupInTravelDirection()
+{
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    QImage image(16, 16, QImage::Format_ARGB32);
+    image.fill(Qt::cyan);
+    for (int i = 0; i < 30; ++i)
+        QVERIFY(image.save(root.filePath(QStringLiteral("%1.png").arg(i, 2, 10, QLatin1Char('0')))));
+
+    SettingsManager settings;
+    SshService service(&settings);
+    service.backend()->setTransportFactory([path = root.path()](const auto &, const auto &, auto *) {
+        SshBackend::CustomTransport transport;
+        transport.device = std::make_unique<MockSftpDevice>(path);
+        return transport;
+    });
+    SshServerConfig server;
+    server.id = QStringLiteral("browse-test");
+    server.host = QStringLiteral("mock.invalid");
+    server.username = QStringLiteral("testuser");
+    service.backend()->upsertServer(server);
+    service.backend()->originalCache().setLimit(0);
+    CompareSession session;
+    ImageLoader loader;
+    loader.setSshService(&service);
+    BrowsePanel panel(&session, &loader);
+    panel.setSshService(&service);
+    panel.resize(400, 500);
+    panel.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&panel));
+    QVERIFY(session.addFolder(SshPath::make(server.id, QStringLiteral("~/"))));
+    QTRY_COMPARE(sortedViews(panel).size(), 1);
+    auto *view = sortedViews(panel).first();
+    waitForRows(view, 30);
+    auto *model = qobject_cast<ImageListModel *>(view->model());
+    QVERIFY(model);
+    QSignalSpy images(&loader, &ImageLoader::imageReady);
+    clickRow(view, 3, Qt::NoModifier);
+    QTRY_VERIFY(!loader.getCachedImage(model->imagePathAt(4)).isNull());
+    QVERIFY(loader.getCachedImage(model->imagePathAt(5)).isNull());
+    QVERIFY(loader.getCachedImage(model->imagePathAt(2)).isNull());
+    panel.navigatePrevious();
+    QTRY_VERIFY(!loader.getCachedImage(model->imagePathAt(1)).isNull());
+    QCOMPARE(images.count(), 0);
+
+    auto *bar = view->verticalScrollBar();
+    bar->setSliderDown(true);
+    bar->setValue(bar->maximum() / 2);
+    QTest::qWait(90);
+    bar->setValue(bar->maximum());
+    bar->setSliderDown(false);
+    QTRY_VERIFY(!loader.getCachedThumbnail(model->imagePathAt(29)).isNull());
+    QVERIFY(loader.getCachedThumbnail(model->imagePathAt(15)).isNull());
 }
 
 void tst_BrowsePanel::altMatchedNavigation_advancesAnchorAndRematchesOtherFolders()

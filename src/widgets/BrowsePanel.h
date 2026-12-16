@@ -4,6 +4,7 @@
 #include <QWidget>
 #include <QList>
 #include <QTimer>
+#include <QElapsedTimer>
 #include <QSet>
 #include <QPointer>
 #include <QHash>
@@ -178,6 +179,9 @@ private:
         ImageListModel *model = nullptr;
         int discoveredCount = 0;
         bool scanFinished = false;
+        QTimer *scrollIdle = nullptr;
+        QElapsedTimer lastScroll;
+        int scrollPosition = 0;
         bool thumbnailRequestScheduled = false;
         bool horizontallyActive = false;
         int pendingAutoSelectRow = -1;
@@ -270,6 +274,8 @@ private:
     // Last visible+prefetch keep-set handed to the loader, so an unchanged set
     // skips a redundant cancel/re-filter. See cancelStaleThumbnailRequests.
     QSet<QString> m_lastCancelKeepSet;
+    QTimer m_remotePrefetchTimer;
+    int m_remoteDirection = 1;
     QTimer *m_interleavedLoadTimer = nullptr;
     // Live thumbnail geometry shared (by pointer) with every delegate and list view.
     ThumbMetrics m_metrics;

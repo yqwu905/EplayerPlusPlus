@@ -10,6 +10,7 @@ Cross-platform desktop application for browsing and **visually diffing image fol
 
 ## Features
 
+- **SSH image browsing** — Fast scrolling pauses thumbnail requests. After a selection, the app preloads one group in the direction of travel. Up to 10 GiB of unencrypted originals are cached locally by default. Under Settings → Cache, apply a limit of 0 to disable storage. Clear SSH originals separately to delete existing files.
 - **Local video comparison** — switch to the video tab, add folders from the shared sidebar, then select MP4 or M4V thumbnails with the same click, Ctrl+click, and Alt+click gestures as images. Use the top toolbar for playback and live scrubbing, Up or Down to switch clips, or F11 for full-screen comparison. Select a video pane to play that clip alone with the top toolbar’s solo fullscreen command.
 - **Side-by-side browse of any number of folders** — each folder becomes a scrollable column of thumbnails, all aligned for visual comparison. Additional folders scroll horizontally instead of being capped.
 - **Three selection modes** for picking what to compare:

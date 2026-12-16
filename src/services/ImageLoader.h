@@ -118,6 +118,7 @@ public:
      */
     void setIgnoreColorProfile(bool enabled);
     void setSshService(class SshService *sshService);
+    std::shared_ptr<class SshBackend> sshBackend() const { return m_sshBackend; }
     void setSshBackend(std::shared_ptr<class SshBackend> sshBackend);
     QHash<QString, qint64> thumbnailMetrics() const;
 

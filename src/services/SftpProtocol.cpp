@@ -2,6 +2,7 @@
 
 #include <QDeadlineTimer>
 #include <QHash>
+#include <QElapsedTimer>
 #include <QObject>
 #include <QProcess>
 #include <QScopeGuard>
@@ -60,7 +61,7 @@ constexpr quint32 kPosixIflnk = 0120000;
 
 constexpr quint32 kMaxPacketLength = 16U * 1024U * 1024U;
 constexpr quint32 kReadChunkSize = 32768U;
-constexpr int kMaxPipelineDepth = 8;
+constexpr int kMaxPipelineDepth = 64;
 constexpr int kWaitSliceMs = 200;
 
 void appendUint32(QByteArray &out, quint32 value)
@@ -969,7 +970,8 @@ bool SftpClient::readFile(const QString &remotePath,
                           QByteArray *dataOut,
                           quint64 maxBytes,
                           QString *error,
-                          const std::shared_ptr<std::atomic_bool> &cancelToken)
+                          const std::shared_ptr<std::atomic_bool> &cancelToken,
+                          SftpEntry *metadata)
 {
     if (!m_initialized) {
         if (error) {
@@ -1037,6 +1039,8 @@ bool SftpClient::readFile(const QString &remotePath,
     });
 
     Attributes attrs;
+    QElapsedTimer sample;
+    sample.start();
     const bool haveAttrs = fstatHandle(handle, &attrs, nullptr, cancelToken);
     if (m_transportBroken) {
         if (error) {
@@ -1045,6 +1049,11 @@ bool SftpClient::readFile(const QString &remotePath,
         return false;
     }
 
+    const qint64 rttNs = sample.nsecsElapsed();
+    if (metadata) {
+        metadata->size = haveAttrs && attrs.hasSize ? attrs.size : 0;
+        metadata->modifiedUtc = haveAttrs && attrs.hasModTime ? attrs.modifiedUtc : QDateTime();
+    }
     if (haveAttrs && attrs.hasSize) {
         if (attrs.size == 0) {
             if (dataOut) {
@@ -1082,9 +1091,14 @@ bool SftpClient::readFile(const QString &remotePath,
         bool sawEof = false;
         quint64 minEofOffset = targetBytes;
 
+        // Start conservatively. Measure sustained bytes per FSTAT round trip
+        // and allow two windows of traffic to cover request/response jitter.
+        int depth = 8;
+        qint64 sampleBytes = 0;
+        sample.restart();
         auto dispatchMore = [&]() -> bool {
             while (!pendingRanges.empty() &&
-                   inFlight.size() < kMaxPipelineDepth &&
+                   inFlight.size() < depth &&
                    !sawEof) {
                 PendingRead pr = pendingRanges.front();
                 pendingRanges.pop();
@@ -1174,6 +1188,15 @@ bool SftpClient::readFile(const QString &remotePath,
             std::copy_n(chunk.constData(),
                         static_cast<qsizetype>(copyLen),
                         result.data() + static_cast<qsizetype>(pr.offset));
+
+            sampleBytes += qint64(copyLen);
+            if (sampleBytes >= qint64(depth) * kReadChunkSize) {
+                const qint64 elapsed = qMax<qint64>(1, sample.nsecsElapsed());
+                const double chunks = double(sampleBytes) * rttNs / elapsed / kReadChunkSize;
+                depth = int(qBound(8.0, 2.0 * chunks + 1, double(qMin(depth * 2, kMaxPipelineDepth))));
+                sampleBytes = 0;
+                sample.restart();
+            }
 
             // Handle short reads (e.g., SFTP servers capping single read size).
             if (available < pr.length && pr.offset + available < minEofOffset) {

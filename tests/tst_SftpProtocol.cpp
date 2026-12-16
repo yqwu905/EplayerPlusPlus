@@ -88,8 +88,8 @@ void tst_SftpProtocol::readFile_pipelinedWithShortReads()
     QTemporaryDir tempDir;
     QVERIFY(tempDir.isValid());
 
-    // Build a deterministic 220 KB payload spanning multiple pipelined 32 KB chunks.
-    QByteArray payload(220 * 1024 + 37, Qt::Uninitialized);
+    // Build a deterministic 4 MB payload spanning multiple pipelined 32 KB chunks.
+    QByteArray payload(4 * 1024 * 1024 + 37, Qt::Uninitialized);
     for (int i = 0; i < payload.size(); ++i) {
         payload[i] = static_cast<char>((i * 31 + 17) & 0xFF);
     }
@@ -102,6 +102,13 @@ void tst_SftpProtocol::readFile_pipelinedWithShortReads()
     MockSftpDevice device(tempDir.path(), QStringLiteral("/home/alice"));
     // Force short reads (7777 bytes per 32 KB request) to verify gap re-issuing.
     device.setMaxReadChunk(7777);
+    qint64 peakQueuedBytes = 0;
+    device.setPacketObserver([&](quint8 type) {
+        if (type == 8) // Emulate a high latency FSTAT.
+            QThread::msleep(50);
+        if (type == 5)
+            peakQueuedBytes = qMax(peakQueuedBytes, device.bytesAvailable());
+    });
 
     SftpClient client(&device);
     QVERIFY(client.init());
@@ -115,6 +122,8 @@ void tst_SftpProtocol::readFile_pipelinedWithShortReads()
              qPrintable(err));
     QCOMPARE(downloaded.size(), payload.size());
     QCOMPARE(downloaded, payload);
+    QVERIFY(peakQueuedBytes > 8 * 7800);
+    QVERIFY(peakQueuedBytes < 65 * 7800);
 }
 
 void tst_SftpProtocol::readFile_cancellationAbortsPromptly()

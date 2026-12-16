@@ -2080,19 +2080,14 @@ void ComparePanel::preloadImagesForSelection(const QList<QPair<QString, QString>
         return;
     }
 
-    QStringList uniquePaths;
     QSet<QString> seen;
-    uniquePaths.reserve(selectedImages.size());
     for (const auto &pair : selectedImages) {
         if (!pair.second.isEmpty() && !seen.contains(pair.second)) {
             seen.insert(pair.second);
-            uniquePaths.append(pair.second);
         }
     }
 
-    if (!uniquePaths.isEmpty()) {
-        m_imageLoader->cancelImageRequestsExcept(seen);
-    }
+    m_imageLoader->cancelImageRequestsExcept(seen);
 }
 
 void ComparePanel::reloadAllImages()

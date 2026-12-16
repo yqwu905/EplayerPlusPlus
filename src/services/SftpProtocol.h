@@ -80,7 +80,8 @@ public:
                   QByteArray *dataOut,
                   quint64 maxBytes = kDefaultMaxFileBytes,
                   QString *error = nullptr,
-                  const std::shared_ptr<std::atomic_bool> &cancelToken = {});
+                  const std::shared_ptr<std::atomic_bool> &cancelToken = {},
+                  SftpEntry *metadata = nullptr);
 
     static QString statusCodeMessage(quint32 statusCode, const QString &serverMessage);
 

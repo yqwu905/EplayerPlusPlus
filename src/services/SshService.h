@@ -4,6 +4,8 @@
 #include "utils/FileUtils.h"
 #include "utils/SshTypes.h"
 
+#include "RemoteImageCache.h"
+#include <QCache>
 #include <QByteArray>
 #include <QHash>
 #include <QList>
@@ -109,8 +111,12 @@ public:
                        QByteArray *bytesOut,
                        quint64 maxBytes = 256ULL * 1024ULL * 1024ULL,
                        QString *error = nullptr,
-                       const std::shared_ptr<std::atomic_bool> &cancelToken = {});
+                       const std::shared_ptr<std::atomic_bool> &cancelToken = {},
+                       SftpEntry *metadata = nullptr);
 
+    RemoteImageCache &originalCache() { return m_originalCache; }
+    QByteArray imageHeader(const QString &path);
+    void rememberImageHeader(const QString &path, const QByteArray &bytes);
     bool readImageBytes(const QString &sshFilePath, QByteArray *bytesOut,
                         const std::shared_ptr<std::atomic_bool> &consumerCancelled);
     void cancelUnusedImageReads();
@@ -144,6 +150,8 @@ private:
                          QString *error,
                          const std::shared_ptr<std::atomic_bool> &cancelToken);
 
+    RemoteImageCache m_originalCache;
+    QCache<QString, QByteArray> m_headers{16 * 1024 * 1024};
     struct ImageRead;
     QMutex m_imageReadsMutex;
     QHash<QString, std::shared_ptr<ImageRead>> m_imageReads;

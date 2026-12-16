@@ -787,6 +787,37 @@ BrowsePanel::BrowsePanel(CompareSession *session, ImageLoader *imageLoader,
     // Coalesces a burst of resize events (a splitter drag) into a single
     // re-decode once the size has settled, so dragging only rescales the cached
     // pixmaps live and never floods the decoder.
+    m_remotePrefetchTimer.setSingleShot(true);
+    m_remotePrefetchTimer.setInterval(200);
+    connect(&m_remotePrefetchTimer, &QTimer::timeout, this, [this] {
+        if (!m_imageLoader)
+            return;
+        QString nextName;
+        const bool matched = m_selectionNavigationMode == SelectionNavigationMode::FileNameMatch
+            && m_navigationAnchorColumn >= 0 && m_navigationAnchorColumn < m_columns.size();
+        if (matched) {
+            const auto *anchor = m_columns[m_navigationAnchorColumn].model;
+            const int current = primarySelectedIndex(anchor);
+            const int next = current + m_remoteDirection;
+            if (current < 0 || next < 0 || next >= anchor->imageCount())
+                return;
+            nextName = anchor->fileNameAt(next);
+        }
+        QStringList paths;
+        for (int i = 0; i < m_columns.size(); ++i) {
+            const auto &col = m_columns[i];
+            if (!col.scrollIdle || col.scrollIdle->isActive())
+                continue;
+            const int row = primarySelectedIndex(col.model);
+            if (!matched && row < 0)
+                continue;
+            const int next = matched ? findFileNameMatchIndex(i, nextName) : row + m_remoteDirection;
+            if (next >= 0 && next < col.model->imageCount())
+                paths.append(col.model->imagePathAt(next));
+        }
+        m_imageLoader->prefetchImages(paths);
+    });
+
     m_decodeReloadTimer = new QTimer(this);
     m_decodeReloadTimer->setSingleShot(true);
     m_decodeReloadTimer->setInterval(150);
@@ -1111,8 +1142,16 @@ void BrowsePanel::onFolderAdded(const QString &folderPath, int index)
     // Append at the end (no trailing stretch to insert before any more).
     m_columnsLayout->addWidget(col.columnWidget, 1);
 
-    m_columns.append(col);
     ImageListModel *modelPtr = col.model;
+    if (SshPath::isSshPath(folderPath)) {
+        col.scrollIdle = new QTimer(col.view);
+        col.scrollIdle->setSingleShot(true);
+        col.scrollIdle->setInterval(150);
+        connect(col.scrollIdle, &QTimer::timeout, this, [this, modelPtr] {
+            scheduleThumbnailRequest(columnIndexForModel(modelPtr), 0);
+        });
+    }
+    m_columns.append(col);
     thumbnailView->setColumnIndexCallback([this, modelPtr]() {
         return columnIndexForModel(modelPtr);
     });
@@ -1275,14 +1314,28 @@ void BrowsePanel::onFolderAdded(const QString &folderPath, int index)
     });
 
     connect(col.view->verticalScrollBar(), &QScrollBar::valueChanged,
-            this, [this, modelPtr](int /*value*/) {
+            this, [this, modelPtr](int value) {
         const int colIdx = columnIndexForModel(modelPtr);
         if (colIdx < 0) {
             return;
         }
-        const auto &c = m_columns[colIdx];
+        auto &c = m_columns[colIdx];
         if (!c.view || !c.model) {
             return;
+        }
+        if (c.scrollIdle) {
+            const int distance = qAbs(value - c.scrollPosition);
+            c.scrollPosition = value;
+            const bool rapid = c.lastScroll.isValid() && c.lastScroll.elapsed() < 60;
+            c.lastScroll.start();
+            if (rapid || c.scrollIdle->isActive() || c.view->verticalScrollBar()->isSliderDown()
+                || distance >= c.view->viewport()->height()) {
+                const bool starting = !c.scrollIdle->isActive();
+                c.scrollIdle->start();
+                if (starting)
+                    cancelStaleThumbnailRequests();
+                return;
+            }
         }
 
         const int delayMs = c.view->verticalScrollBar()->isSliderDown() ? 80 : 20;
@@ -1887,6 +1940,7 @@ void BrowsePanel::preloadNeighborImagesForSelection()
         return;
     }
 
+    m_remotePrefetchTimer.start();
     QSet<QString> seen;
     QStringList preloadPaths;
     // Preserve distance order so the single prefetch slot always works on the
@@ -1897,6 +1951,8 @@ void BrowsePanel::preloadNeighborImagesForSelection()
                 continue;
             }
 
+            if (col.scrollIdle)
+                continue;
             const QList<int> selectedIndices = col.model->selectedIndices();
             for (int currentIdx : selectedIndices) {
                 const int prevIdx = currentIdx - offset;
@@ -2403,6 +2459,7 @@ void BrowsePanel::navigatePrevious()
 
 void BrowsePanel::navigateSelection(int delta)
 {
+    m_remoteDirection = delta;
     bool anyChanged = false;
     if (m_selectionNavigationMode == SelectionNavigationMode::FileNameMatch) {
         anyChanged = navigateFileNameMatchedSelection(delta);
@@ -2566,7 +2623,7 @@ QPair<int, int> BrowsePanel::prefetchRangeForColumn(const ColumnInfo &column) co
     }
 
     const int visibleRows = lastVisible - firstVisible + 1;
-    const int margin = qMax(kPrefetchMinimumRows, visibleRows * 3);
+    const int margin = column.scrollIdle ? 1 : qMax(kPrefetchMinimumRows, visibleRows * 3);
     return {
         qMax(0, firstVisible - margin),
         qMin(column.model->imageCount() - 1, lastVisible + margin)
@@ -2701,6 +2758,8 @@ void BrowsePanel::requestThumbnailsForColumn(int columnIndex)
         return;
     }
 
+    if (col.scrollIdle && col.scrollIdle->isActive())
+        return;
     auto [firstVisible, lastVisible] = visibleRangeForColumn(col);
     if (lastVisible < firstVisible) {
         return;
@@ -2732,6 +2791,8 @@ QSet<QString> BrowsePanel::aggregateVisiblePaths() const
         if (!isColumnNearHorizontalViewport(col)) {
             continue;
         }
+        if (col.scrollIdle && col.scrollIdle->isActive())
+            continue;
         auto [firstVisible, lastVisible] = prefetchRangeForColumn(col);
         for (int i = firstVisible; i <= lastVisible; ++i) {
             const QString path = col.model->imagePathAt(i);

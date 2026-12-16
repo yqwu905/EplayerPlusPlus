@@ -35,6 +35,7 @@ private slots:
     void endToEnd_browseScanLoadAndMarkRemoteImages();
     void remoteScanDeliversFirstBatchBeforeEndOfDirectory();
     void concurrentImageReadsShareTheTransfer();
+    void originalCacheEvictionAndClear();
     void realOpenSshSftpServer_ifAvailable();
 };
 
@@ -361,6 +362,12 @@ void tst_SshService::endToEnd_browseScanLoadAndMarkRemoteImages()
     QCOMPARE(fullImg.size(), QSize(64, 48));
     QCOMPARE(fullImg.pixelColor(10, 10).red(), 255);
 
+    const QString next = listModel.imagePathAt(1);
+    loader.prefetchImages({next});
+    QTRY_VERIFY_WITH_TIMEOUT(!loader.getCachedImage(next).isNull(), 5000);
+    QCOMPARE(fullSpy.count(), 1);
+    QVERIFY(sshService.backend()->imageHeader(next).startsWith("\x89PNG"));
+
     // 4. ImageMarkManager marks SSH image locally without touching remote sidecar
     QVERIFY(listModel.setMarkAt(0, QStringLiteral("A")));
     QCOMPARE(listModel.markAt(0), QStringLiteral("A"));
@@ -447,6 +454,8 @@ void tst_SshService::concurrentImageReadsShareTheTransfer()
     server.username = QStringLiteral("test");
     backend.upsertServer(server);
     const auto path = SshPath::make(server.id, QStringLiteral("~/photo.jpg"));
+    backend.originalCache().setLimit(1024 * 1024);
+    backend.originalCache().clear();
     QSemaphore secondStarting;
     QThreadPool clients;
     clients.setMaxThreadCount(2);
@@ -469,6 +478,56 @@ void tst_SshService::concurrentImageReadsShareTheTransfer()
     QCOMPARE(first.result(), source);
     QCOMPARE(second.result(), source);
     QCOMPARE(openCount.load(), 1);
+
+    // A later click revalidates with STAT and reuses the compressed original.
+    QCOMPARE(read(), source);
+    QCOMPARE(openCount.load(), 1);
+    backend.rememberImageHeader(path, source);
+    QCOMPARE(backend.imageHeader(path), source);
+    QCOMPARE(openCount.load(), 1);
+    QVERIFY(file.open(QIODevice::Append));
+    file.write("!");
+    file.close();
+    QCOMPARE(read(), source + "!");
+    QCOMPARE(openCount.load(), 2);
+    QVERIFY(backend.originalCache().clear().bytesRemoved > 0);
+    QCOMPARE(read(), source + "!");
+    QCOMPARE(openCount.load(), 3);
+    backend.originalCache().setLimit(0);
+    QCOMPARE(read(), source + "!");
+    QCOMPARE(openCount.load(), 4);
+    backend.originalCache().clear();
+}
+
+void tst_SshService::originalCacheEvictionAndClear()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    RemoteImageCache cache(dir.path());
+    cache.setLimit(2000);
+    const auto a = cache.pathFor("host-a/path");
+    const auto b = cache.pathFor("host-b/path");
+    QVERIFY(a != b);
+    const auto stamp = QDateTime::currentDateTimeUtc();
+    const auto generation = cache.generation();
+    const QByteArray original(1200, 'b');
+    cache.store(a, original, stamp, generation);
+    QCOMPARE(cache.load(a, original.size(), stamp), original);
+    QVERIFY(cache.load(a, original.size(), stamp.addSecs(1)).isEmpty());
+    cache.store(b, original, stamp, generation);
+    QVERIFY(!QFile::exists(a));
+    QCOMPARE(cache.load(b, original.size(), stamp), original);
+    QFile corrupt(b);
+    QVERIFY(corrupt.open(QIODevice::ReadWrite));
+    QVERIFY(corrupt.seek(corrupt.size() - 1));
+    QCOMPARE(corrupt.write("!"), 1);
+    corrupt.close();
+    QVERIFY(cache.load(b, original.size(), stamp).isEmpty());
+    QVERIFY(cache.clear().bytesRemoved > 0);
+    cache.store(b, original, stamp, generation);
+    QVERIFY(!QFile::exists(b));
+    cache.setLimit(0);
+    QVERIFY(cache.pathFor("host-a/path").isEmpty());
 }
 
 void tst_SshService::realOpenSshSftpServer_ifAvailable()

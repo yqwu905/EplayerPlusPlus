@@ -577,9 +577,7 @@ void ImageLoader::requestImageBatch(const QStringList &imagePaths)
 void ImageLoader::prefetchImages(const QStringList &imagePaths)
 {
     for (const QString &path : imagePaths) {
-        if (!SshPath::isSshPath(path)) {
-            enqueueImageRequest(path, kPriorityPrefetch, false);
-        }
+        enqueueImageRequest(path, kPriorityPrefetch, false);
     }
 }
 
@@ -685,7 +683,10 @@ void ImageLoader::processImageQueue()
             takeCurrent(m_visibleImageQueue);
             if (!hasRequest &&
                 m_activeImagePrefetchLoads < m_maxConcurrentImagePrefetchLoads) {
-                takeCurrent(m_prefetchImageQueue);
+                // Never start speculative remote I/O while a selected image is loading.
+                if (m_activeImageLoads == 0 || m_prefetchImageQueue.isEmpty() ||
+                    !SshPath::isSshPath(m_prefetchImageQueue.head().imagePath))
+                    takeCurrent(m_prefetchImageQueue);
             }
             if (!hasRequest) {
                 return;
@@ -730,6 +731,7 @@ void ImageLoader::processImageQueue()
                     QByteArray remoteBytes;
                     if (sshBackend->readImageBytes(request.imagePath, &remoteBytes, remoteCancel) &&
                         !isCancelled()) {
+                        sshBackend->rememberImageHeader(request.imagePath, remoteBytes);
                         image = ImageUtils::decodeImageFromData(remoteBytes, ignoreColorProfile);
                     }
                 }
