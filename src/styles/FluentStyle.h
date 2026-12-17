@@ -117,6 +117,7 @@ QStringList preferredFontFamilies(Platform platform);
 enum class Icon
 {
     FolderAdd,
+    Image,
     Refresh,
     Clear,
     ArrowUp,

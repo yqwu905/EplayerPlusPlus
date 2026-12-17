@@ -124,12 +124,25 @@ QVariant FolderModel::data(const QModelIndex &index, int role) const
         return QVariant();
     }
 
+    if (node->isSummary()) {
+        switch (role) {
+        case Qt::DisplayRole:
+        case Qt::AccessibleTextRole:
+        case Qt::ToolTipRole:
+            return tr("%1 张图片（%2）").arg(node->imageCount).arg(node->parent->displayName);
+        case Qt::DecorationRole:
+            return FluentStyle::icon(FluentStyle::Icon::Image);
+        case ImageCountRole:
+            return node->imageCount;
+        default:
+            return {};
+        }
+    }
+
     switch (role) {
     case Qt::DisplayRole:
-        return node->displayName;
     case Qt::AccessibleTextRole:
-        return node->imageCount < 0 ? node->displayName
-            : tr("%1，%2 张图片").arg(node->displayName).arg(node->imageCount);
+        return node->displayName;
     case Qt::DecorationRole:
         if (node->isSshServerRoot) {
             return FluentStyle::icon(FluentStyle::Icon::Server);
@@ -164,11 +177,18 @@ QVariant FolderModel::data(const QModelIndex &index, int role) const
         return node->serverId;
     case LastErrorRole:
         return node->lastError;
-    case ImageCountRole:
-        return node->imageCount < 0 ? QVariant() : QVariant(node->imageCount);
     default:
         return QVariant();
     }
+}
+
+Qt::ItemFlags FolderModel::flags(const QModelIndex &index) const
+{
+    const FolderNode *node = nodeFromIndex(index);
+    if (node && node->isSummary()) {
+        return Qt::ItemIsEnabled | Qt::ItemNeverHasChildren;
+    }
+    return QAbstractItemModel::flags(index);
 }
 
 bool FolderModel::hasChildren(const QModelIndex &parent) const
@@ -216,32 +236,6 @@ void FolderModel::fetchMore(const QModelIndex &parent)
     node->lastError.clear();
     emit fetchStarted(parent);
 
-    // An in-flight count already reads this directory. Use its listing for the expansion.
-    if (!m_activeWatchers.contains(node)) {
-        startListing(node);
-    }
-}
-
-void FolderModel::requestImageCounts(const QModelIndexList &visibleRows)
-{
-    // Reconsider the current viewport as each listing finishes, without queuing
-    // a backlog of local or SFTP requests for rows that have scrolled away.
-    constexpr int maxBackgroundListings = 2;
-    for (const auto &index : visibleRows) {
-        if (m_activeWatchers.size() >= maxBackgroundListings) {
-            break;
-        }
-        FolderNode *node = nodeFromIndex(index);
-        // Restoring a saved SSH server must not connect or prompt for credentials.
-        if (node && !node->isSshServerRoot && !node->countRequested) {
-            startListing(node);
-        }
-    }
-}
-
-void FolderModel::startListing(FolderNode *node)
-{
-    node->countRequested = true;
     const QString path = node->path;
     const bool isSsh = node->isSsh;
     auto sshBackend = m_sshBackend;
@@ -496,7 +490,7 @@ void FolderModel::refreshFolder(const QModelIndex &index)
     }
 
     FolderNode *node = nodeFromIndex(index);
-    if (!node) {
+    if (!node || node->isSummary()) {
         return;
     }
 
@@ -511,8 +505,6 @@ void FolderModel::refreshFolder(const QModelIndex &index)
     node->lastError.clear();
     node->fetched = false;
     node->fetching = false;
-    node->imageCount = -1;
-    node->countRequested = false;
 
     emit dataChanged(index, index);
 }
@@ -708,32 +700,42 @@ QModelIndex FolderModel::indexFromNode(FolderNode *node) const
     return (row >= 0) ? createIndex(row, 0, node) : QModelIndex();
 }
 
-void FolderModel::populateChildren(FolderNode *node, const QStringList &subdirs)
+void FolderModel::populateChildren(FolderNode *node, const FetchResult &result)
 {
     if (!node) {
         return;
     }
 
-    if (!subdirs.isEmpty()) {
+    const int rows = result.subdirs.size() + (result.imageCount >= 0 ? 1 : 0);
+    if (rows > 0) {
         const QModelIndex parentIndex = indexFromNode(node);
-        beginInsertRows(parentIndex, 0, subdirs.size() - 1);
+        beginInsertRows(parentIndex, 0, rows - 1);
 
-        for (const QString &subdir : subdirs) {
+        auto appendChild = [this, node]() {
             auto *child = new FolderNode();
+            child->parent = node;
+            child->rowInParent = node->children.size();
+            child->generation = m_nextNodeGeneration++;
+            node->children.append(child);
+            m_liveNodes.insert(child);
+            return child;
+        };
+
+        for (const QString &subdir : result.subdirs) {
+            FolderNode *child = appendChild();
             child->path = subdir;
             child->isSsh = node->isSsh;
-            child->isSshServerRoot = false;
             child->serverId = node->serverId;
             child->serverLabel = node->serverLabel;
             child->serverSummary = node->serverSummary;
             child->displayName = node->isSsh
                 ? SshPath::fileName(subdir)
                 : QDir(subdir).dirName();
-            child->parent = node;
-            child->rowInParent = node->children.size();
-            child->generation = m_nextNodeGeneration++;
-            node->children.append(child);
-            m_liveNodes.insert(child);
+        }
+        if (result.imageCount >= 0) {
+            FolderNode *summary = appendChild();
+            summary->imageCount = result.imageCount;
+            summary->fetched = true;
         }
 
         endInsertRows();
@@ -772,11 +774,6 @@ void FolderModel::onFetchFinished(FolderNode *node, quint64 generation, const Fe
     }
 
     const QModelIndex idx = indexFromNode(node);
-    node->imageCount = result.imageCount;
-    if (!node->fetching) {
-        emit dataChanged(idx, idx, {ImageCountRole, Qt::AccessibleTextRole});
-        return;
-    }
     if (!result.ok) {
         node->fetching = false;
         node->fetched = false;
@@ -796,7 +793,7 @@ void FolderModel::onFetchFinished(FolderNode *node, quint64 generation, const Fe
         }
     }
 
-    populateChildren(node, result.subdirs);
+    populateChildren(node, result);
     emit dataChanged(idx, idx);
     emit fetchFinished(idx);
 }
@@ -809,7 +806,6 @@ void FolderModel::cancelWatchersForSubtree(FolderNode *node)
     if (auto *watcher = m_activeWatchers.take(node)) {
         watcher->stop();
         node->fetching = false;
-        node->countRequested = false;
     }
     for (FolderNode *child : node->children) {
         cancelWatchersForSubtree(child);

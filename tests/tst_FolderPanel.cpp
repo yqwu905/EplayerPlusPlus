@@ -9,6 +9,8 @@
 #include <QToolButton>
 #include <QTreeView>
 
+#include <atomic>
+
 #include "MockSftpDevice.h"
 #include "models/FolderModel.h"
 #include "services/SettingsManager.h"
@@ -25,8 +27,7 @@ private slots:
     void enterPathAndPressReturn_addsFolder();
     void enterInvalidPathAndPressReturn_doesNotAddFolder();
     void rootFolderSummaryList_isNotShown();
-    void visibleFolders_showCountsAndRefresh();
-    void scrolling_requestsNewlyVisibleCounts();
+    void imageSummary_followsExpansionAndRefresh();
     void pathInput_scalesHeightWithLargerFont();
     void sshServer_appearsInTreeAndBrowsesRemoteDirectories();
     void sshPathInput_resolvesServerNameAndAddsRemoteRoot();
@@ -93,54 +94,57 @@ void tst_FolderPanel::rootFolderSummaryList_isNotShown()
     QVERIFY(panel.findChild<QListWidget *>("rootFolderList") == nullptr);
 }
 
-void tst_FolderPanel::visibleFolders_showCountsAndRefresh()
+void tst_FolderPanel::imageSummary_followsExpansionAndRefresh()
 {
     QTemporaryDir dir;
     QVERIFY(dir.isValid());
-    QVERIFY(QDir(dir.path()).mkdir("photos"));
-    QVERIFY(QFile(dir.filePath("photos/photo.JPG")).open(QIODevice::WriteOnly));
+    const QDir rootDir(dir.filePath("Dir_A"));
+    QVERIFY(rootDir.mkpath("subdir_a"));
+    QVERIFY(rootDir.mkpath("subdir_b"));
+    QVERIFY(QFile(rootDir.filePath("subdir_a/photo.JPG")).open(QIODevice::WriteOnly));
+    QVERIFY(QFile(rootDir.filePath("cover.png")).open(QIODevice::WriteOnly));
+    QVERIFY(QFile(rootDir.filePath("cover2.webp")).open(QIODevice::WriteOnly));
 
     SettingsManager settings;
-    settings.saveFolderList({dir.path()});
+    settings.saveFolderList({rootDir.path()});
     FolderPanel panel(&settings);
-    panel.show();
-    QVERIFY(QTest::qWaitForWindowExposed(&panel));
     auto *tree = panel.findChild<QTreeView *>("folderTreeView");
     QVERIFY(tree);
+    tree->setAnimated(false);
+    panel.resize(300, 400);
+    panel.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&panel));
+
     auto *model = panel.folderModel();
     const auto root = model->index(0, 0);
-    QTRY_COMPARE(root.data(FolderModel::ImageCountRole), QVariant(0));
+    QCOMPARE(model->rowCount(root), 0);
     tree->expand(root);
-    QTRY_COMPARE(model->index(0, 0, root).data(FolderModel::ImageCountRole), QVariant(1));
+    QTRY_COMPARE(model->rowCount(root), 3);
+    const auto first = model->index(0, 0, root);
+    const auto second = model->index(1, 0, root);
+    const auto summary = model->index(2, 0, root);
+    QCOMPARE(first.data().toString(), "subdir_a");
+    QCOMPARE(second.data().toString(), "subdir_b");
+    QCOMPARE(summary.data().toString(), QStringLiteral("2 张图片（Dir_A）"));
+    QCOMPARE(tree->indexBelow(second), summary);
+    QVERIFY(!tree->isExpanded(first));
+    QCOMPARE(model->rowCount(first), 0);
+    QCOMPARE(model->rowCount(second), 0);
 
-    QVERIFY(QFile(dir.filePath("cover.webp")).open(QIODevice::WriteOnly));
+    tree->expand(first);
+    QTRY_COMPARE(model->rowCount(first), 1);
+    QCOMPARE(tree->indexBelow(first).data().toString(), QStringLiteral("1 张图片（subdir_a）"));
+    QCOMPARE(summary.data(FolderModel::ImageCountRole), QVariant(2));
+    tree->collapse(first);
+    QCOMPARE(tree->indexBelow(first), second);
+    tree->collapse(root);
+    QVERIFY(tree->visualRect(summary).isEmpty());
+    tree->expand(root);
+    QCOMPARE(tree->indexBelow(second), summary);
+
+    QVERIFY(QFile::remove(rootDir.filePath("cover.png")));
     panel.refreshFolders();
-    QTRY_COMPARE(root.data(FolderModel::ImageCountRole), QVariant(1));
-    QTRY_COMPARE(model->index(0, 0, root).data(FolderModel::ImageCountRole), QVariant(1));
-}
-
-void tst_FolderPanel::scrolling_requestsNewlyVisibleCounts()
-{
-    QTemporaryDir dir;
-    QVERIFY(dir.isValid());
-    FolderPanel panel(nullptr);
-    auto *model = panel.folderModel();
-    for (int i = 0; i < 30; ++i) {
-        const QString path = dir.filePath(QString::number(i));
-        QVERIFY(QDir().mkpath(path));
-        QVERIFY(model->addFolder(path));
-    }
-    auto *tree = panel.findChild<QTreeView *>("folderTreeView");
-    QVERIFY(tree);
-    panel.resize(280, 240);
-    panel.show();
-    QVERIFY(QTest::qWaitForWindowExposed(&panel));
-    QTRY_COMPARE(model->index(2, 0).data(FolderModel::ImageCountRole), QVariant(0));
-    const auto last = model->index(29, 0);
-    QVERIFY(!last.data(FolderModel::ImageCountRole).isValid());
-    tree->scrollTo(last);
-    QTRY_COMPARE(last.data(FolderModel::ImageCountRole), QVariant(0));
-    QVERIFY(!model->index(15, 0).data(FolderModel::ImageCountRole).isValid());
+    QTRY_COMPARE(model->index(2, 0, root).data(FolderModel::ImageCountRole), QVariant(1));
 }
 
 void tst_FolderPanel::pathInput_scalesHeightWithLargerFont()
@@ -177,10 +181,17 @@ void tst_FolderPanel::sshServer_appearsInTreeAndBrowsesRemoteDirectories()
     SettingsManager settingsManager;
     SshService sshService(&settingsManager);
     const QString rootPath = remoteRoot.path();
+    auto listings = std::make_shared<std::atomic_int>(0);
     sshService.backend()->setTransportFactory(
-        [rootPath](const SshServerConfig &, const QString &, QString *) {
+        [rootPath, listings](const SshServerConfig &, const QString &, QString *) {
             SshBackend::CustomTransport t;
-            t.device = std::make_unique<MockSftpDevice>(rootPath, QStringLiteral("/home/ml"));
+            auto device = std::make_unique<MockSftpDevice>(rootPath, QStringLiteral("/home/ml"));
+            device->setPacketObserver([listings](quint8 type) {
+                if (type == 11) { // SSH_FXP_OPENDIR
+                    ++(*listings);
+                }
+            });
+            t.device = std::move(device);
             return t;
         });
 
@@ -210,10 +221,17 @@ void tst_FolderPanel::sshServer_appearsInTreeAndBrowsesRemoteDirectories()
     QVERIFY(!srvIdx.data(FolderModel::ImageCountRole).isValid());
     tree->expand(srvIdx);
     QVERIFY(fetchSpy.wait(5000));
-    QCOMPARE(panel.folderModel()->rowCount(srvIdx), 2);
-    QCOMPARE(srvIdx.data(FolderModel::ImageCountRole), QVariant(1));
-    QTRY_COMPARE(panel.folderModel()->index(0, 0, srvIdx).data(FolderModel::ImageCountRole), QVariant(1));
-    QTRY_COMPARE(panel.folderModel()->index(1, 0, srvIdx).data(FolderModel::ImageCountRole), QVariant(0));
+    auto *model = panel.folderModel();
+    QCOMPARE(model->rowCount(srvIdx), 3);
+    QCOMPARE(model->index(2, 0, srvIdx).data(FolderModel::ImageCountRole), QVariant(1));
+    const auto exp1 = model->index(0, 0, srvIdx);
+    QVERIFY(!exp1.data(FolderModel::ImageCountRole).isValid());
+    QCOMPARE(listings->load(), 1);
+
+    tree->expand(exp1);
+    QTRY_COMPARE(model->rowCount(exp1), 2);
+    QCOMPARE(model->index(1, 0, exp1).data().toString(), QStringLiteral("1 张图片（exp1）"));
+    QCOMPARE(listings->load(), 2);
 }
 
 void tst_FolderPanel::sshPathInput_resolvesServerNameAndAddsRemoteRoot()

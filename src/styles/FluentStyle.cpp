@@ -122,6 +122,18 @@ public:
             painter->drawLine(QPointF(9.5, 11.7), QPointF(14.1, 11.7));
             break;
         }
+        case Icon::Image: {
+            painter->drawRoundedRect(QRectF(1.5, 2.5, 13.0, 11.0), 1.8, 1.8);
+            painter->drawEllipse(QPointF(5.0, 6.0), 0.95, 0.95);
+            QPainterPath hills;
+            hills.moveTo(2.0, 11.6);
+            hills.lineTo(5.0, 9.0);
+            hills.lineTo(7.0, 10.5);
+            hills.lineTo(10.5, 6.7);
+            hills.lineTo(14.5, 10.7);
+            painter->drawPath(hills);
+            break;
+        }
         case Icon::Refresh: {
             // Clean 285-degree circular arc with balanced open arrowhead.
             const QRectF arcRect(2.7, 2.7, 10.6, 10.6);

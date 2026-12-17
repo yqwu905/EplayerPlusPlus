@@ -318,8 +318,9 @@ void tst_SshService::endToEnd_browseScanLoadAndMarkRemoteImages()
     folderModel.fetchMore(srvIdx);
     QVERIFY(fetchSpy.wait(5000));
     QCOMPARE(folderModel.filePath(srvIdx), SshPath::make(srv.id, QStringLiteral("/home/alice")));
-    // Only visible directory "dataset" (not ".hidden_dir")
-    QCOMPARE(folderModel.rowCount(srvIdx), 1);
+    // Only "dataset" and the root's own image count.
+    QCOMPARE(folderModel.rowCount(srvIdx), 2);
+    QCOMPARE(folderModel.index(1, 0, srvIdx).data(FolderModel::ImageCountRole), QVariant(0));
 
     const QModelIndex datasetIdx = folderModel.index(0, 0, srvIdx);
     const QString datasetUri = folderModel.filePath(datasetIdx);
@@ -328,7 +329,8 @@ void tst_SshService::endToEnd_browseScanLoadAndMarkRemoteImages()
     fetchSpy.clear();
     folderModel.fetchMore(datasetIdx);
     QVERIFY(fetchSpy.wait(5000));
-    QCOMPARE(folderModel.rowCount(datasetIdx), 2);  // sub_a, sub_b
+    QCOMPARE(folderModel.rowCount(datasetIdx), 3);  // sub_a, sub_b, summary
+    QCOMPARE(folderModel.index(2, 0, datasetIdx).data(FolderModel::ImageCountRole), QVariant(2));
 
     // 3. ImageListModel + ImageLoader scan and load thumbnails & full images over SFTP
     ImageLoader loader;

@@ -21,8 +21,8 @@ class SshService;
  * @brief Tree model for managing user-added local folders and SSH servers/directories.
  *
  * Top-level items are user-added local root folders and configured SSH servers.
- * Expanding any folder lazily loads its immediate subdirectories in a background
- * thread (via FileUtils for local folders or SshBackend/SFTP for SSH servers).
+ * Expanding a folder loads its immediate subdirectories and a final image-count
+ * row in one background listing (local or SFTP).
  */
 class FolderModel : public QAbstractItemModel
 {
@@ -36,7 +36,7 @@ public:
         IsSshServerRootRole,
         ServerIdRole,
         LastErrorRole,
-        ImageCountRole
+        ImageCountRole  // Valid only on the read-only summary below the subdirectories.
     };
 
     explicit FolderModel(QObject *parent = nullptr);
@@ -51,12 +51,10 @@ public:
     int rowCount(const QModelIndex &parent = QModelIndex()) const override;
     int columnCount(const QModelIndex &parent = QModelIndex()) const override;
     QVariant data(const QModelIndex &index, int role = Qt::DisplayRole) const override;
+    Qt::ItemFlags flags(const QModelIndex &index) const override;
     bool hasChildren(const QModelIndex &parent = QModelIndex()) const override;
     bool canFetchMore(const QModelIndex &parent) const override;
     void fetchMore(const QModelIndex &parent) override;
-
-    // Fill available background slots without expanding folders or inserting children.
-    void requestImageCounts(const QModelIndexList &visibleRows);
 
     // ---- Local folder management API ----
 
@@ -187,8 +185,9 @@ private:
         QList<FolderNode *> children;
         bool fetched = false;   // Whether subdirectories have been loaded
         bool fetching = false;  // Whether the view requested the children
-        int imageCount = -1;
-        bool countRequested = false;
+        int imageCount = -1;    // Non-negative only for a summary row.
+
+        bool isSummary() const { return imageCount >= 0; }
 
         ~FolderNode() { qDeleteAll(children); }
     };
@@ -200,11 +199,10 @@ private:
 
     FolderNode *nodeFromIndex(const QModelIndex &index) const;
     QModelIndex indexFromNode(FolderNode *node) const;
-    void populateChildren(FolderNode *node, const QStringList &subdirs);
+    void populateChildren(FolderNode *node, const FetchResult &result);
     void clearChildren(FolderNode *node);
     void unregisterSubtree(FolderNode *node);
 
-    void startListing(FolderNode *node);
     void onFetchFinished(FolderNode *node, quint64 generation, const FetchResult &result);
     void cancelAllWatchers();
     void cancelWatchersForSubtree(FolderNode *node);

@@ -8,7 +8,6 @@
 
 #include <QAbstractItemModel>
 #include <QAction>
-#include <QApplication>
 #include <QClipboard>
 #include <QDir>
 #include <QFileDialog>
@@ -19,87 +18,11 @@
 #include <QLineEdit>
 #include <QMenu>
 #include <QMessageBox>
-#include <QPainter>
 #include <QSizePolicy>
-#include <QStyledItemDelegate>
-#include <QTimer>
 #include <QToolBar>
 #include <QToolButton>
 #include <QTreeView>
 #include <QVBoxLayout>
-
-namespace
-{
-class FolderTreeView final : public QTreeView
-{
-public:
-    FolderTreeView(FolderModel *model, QWidget *parent)
-        : QTreeView(parent)
-    {
-        setModel(model);
-        m_countTimer.setSingleShot(true);
-        connect(&m_countTimer, &QTimer::timeout, this, [this, model] {
-            if (!isVisible()) {
-                return;
-            }
-            const QRect visible = viewport()->rect();
-            QModelIndexList rows;
-            auto row = indexAt(visible.topLeft());
-            while (row.isValid() && visualRect(row).intersects(visible)) {
-                rows.append(row);
-                row = indexBelow(row);
-            }
-            model->requestImageCounts(rows);
-        });
-        // A completed count can be off-screen and cause no repaint.
-        connect(model, &FolderModel::dataChanged, this, [this] { m_countTimer.start(0); });
-    }
-
-protected:
-    void paintEvent(QPaintEvent *event) override
-    {
-        QTreeView::paintEvent(event);
-        if (!m_countTimer.isActive()) {
-            m_countTimer.start(50);
-        }
-    }
-
-private:
-    QTimer m_countTimer;
-};
-
-class FolderDelegate final : public QStyledItemDelegate
-{
-public:
-    using QStyledItemDelegate::QStyledItemDelegate;
-
-    void paint(QPainter *painter, const QStyleOptionViewItem &option,
-               const QModelIndex &index) const override
-    {
-        const QVariant count = index.data(FolderModel::ImageCountRole);
-        if (!count.isValid()) {
-            QStyledItemDelegate::paint(painter, option, index);
-            return;
-        }
-
-        QStyleOptionViewItem item(option);
-        initStyleOption(&item, index);
-        QStyle *style = item.widget ? item.widget->style() : QApplication::style();
-        const QRect textRect = style->subElementRect(QStyle::SE_ItemViewItemText, &item, item.widget);
-        const QString label = FolderPanel::tr("%1 张").arg(count.toInt());
-        const int labelWidth = item.fontMetrics.horizontalAdvance(label);
-        // Keep the full-row hover/selection background while eliding just the name.
-        item.text = item.fontMetrics.elidedText(item.text, item.textElideMode,
-                                                qMax(0, textRect.width() - labelWidth - 16));
-        style->drawControl(QStyle::CE_ItemViewItem, &item, painter, item.widget);
-        painter->save();
-        painter->setFont(item.font);
-        painter->setPen(item.palette.color(QPalette::ButtonText));
-        painter->drawText(textRect.adjusted(0, 0, -4, 0), Qt::AlignVCenter | Qt::AlignRight, label);
-        painter->restore();
-    }
-};
-}
 
 FolderPanel::FolderPanel(SettingsManager *settingsManager,
                          QWidget *parent,
@@ -221,9 +144,9 @@ void FolderPanel::setupUi()
     layout->addLayout(inputRow);
 
     // ---- Tree View ----
-    m_treeView = new FolderTreeView(m_folderModel, this);
+    m_treeView = new QTreeView(this);
     m_treeView->setObjectName(QStringLiteral("folderTreeView"));
-    m_treeView->setItemDelegate(new FolderDelegate(m_treeView));
+    m_treeView->setModel(m_folderModel);
     m_treeView->setHeaderHidden(true);
     m_treeView->setUniformRowHeights(true);
     m_treeView->setContextMenuPolicy(Qt::CustomContextMenu);
@@ -501,6 +424,9 @@ void FolderPanel::clearFolders()
 void FolderPanel::onContextMenu(const QPoint &pos)
 {
     const QModelIndex index = m_treeView->indexAt(pos);
+    if (index.data(FolderModel::ImageCountRole).isValid()) {
+        return;
+    }
     QMenu contextMenu(this);
 
     if (!index.isValid()) {

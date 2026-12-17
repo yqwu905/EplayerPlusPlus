@@ -28,9 +28,7 @@ private slots:
     void testRefreshFolder();
     void testRefreshAll();
     void testDataDisplayRole();
-    void testImageCountOnDemand();
-    void testExpandDuringCount();
-    void testReplaceRootDuringCount();
+    void testImageSummaryAfterSubdirectories();
     void testDataToolTipRole();
     void testDataPathRole();
     void testDataIsRootRole();
@@ -269,68 +267,46 @@ void tst_FolderModel::testDataDisplayRole()
     QCOMPARE(displayName, "dir1");
 }
 
-void tst_FolderModel::testImageCountOnDemand()
+void tst_FolderModel::testImageSummaryAfterSubdirectories()
 {
     QTemporaryDir dir;
     QVERIFY(dir.isValid());
-    QVERIFY(QDir(dir.path()).mkdir("child.jpg"));
-    for (const auto &name : {"a.JpG", "b.png", "video.mp4", "notes.txt", "child.jpg/c.bmp"}) {
-        QVERIFY(QFile(dir.filePath(name)).open(QIODevice::WriteOnly));
+    const QDir rootDir(dir.filePath("Dir_A"));
+    QVERIFY(rootDir.mkpath("subdir_a"));
+    QVERIFY(rootDir.mkpath("subdir_b.jpg"));
+    for (const auto &name : {"a.JpG", "b.png", "video.mp4", "notes.txt", "subdir_a/c.bmp"}) {
+        QVERIFY(QFile(rootDir.filePath(name)).open(QIODevice::WriteOnly));
     }
 
     FolderModel model;
-    QVERIFY(model.addFolder(dir.path()));
+    QVERIFY(model.addFolder(rootDir.path()));
     const auto root = model.index(0, 0);
-    QSignalSpy fetches(&model, &FolderModel::fetchStarted);
-    QSignalSpy changes(&model, &FolderModel::dataChanged);
-    model.requestImageCounts({root});
-    model.requestImageCounts({root});
-    QTRY_COMPARE(root.data(FolderModel::ImageCountRole), QVariant(2));
-    QCOMPARE(changes.size(), 1);
-    QCOMPARE(fetches.size(), 0);
     QCOMPARE(model.rowCount(root), 0);
-    QVERIFY(model.canFetchMore(root));
-    QCOMPARE(model.filePath(root), dir.path());
-
     QVERIFY(fetchMoreAndWait(model, root));
-    const auto child = model.index(0, 0, root);
-    QCOMPARE(child.data().toString(), "child.jpg");
-    model.requestImageCounts({child});
-    QTRY_COMPARE(child.data(FolderModel::ImageCountRole), QVariant(1));
+    QCOMPARE(model.rowCount(root), 3);
+    QCOMPARE(root.data().toString(), "Dir_A");
+    const auto first = model.index(0, 0, root);
+    QCOMPARE(first.data().toString(), "subdir_a");
+    QCOMPARE(model.index(1, 0, root).data().toString(), "subdir_b.jpg");
+    QVERIFY(!first.data(FolderModel::ImageCountRole).isValid());
+    QCOMPARE(model.rowCount(first), 0);
 
-    QVERIFY(QFile::remove(dir.filePath("child.jpg/c.bmp")));
-    model.refreshFolder(child);
-    QVERIFY(!child.data(FolderModel::ImageCountRole).isValid());
-    model.requestImageCounts({child});
-    QTRY_COMPARE(child.data(FolderModel::ImageCountRole), QVariant(0));
-}
+    const auto summary = model.index(2, 0, root);
+    QCOMPARE(summary.parent(), root);
+    QCOMPARE(summary.data(FolderModel::ImageCountRole), QVariant(2));
+    QCOMPARE(summary.data().toString(), QStringLiteral("2 张图片（Dir_A）"));
+    QVERIFY(model.filePath(summary).isEmpty());
+    QVERIFY(!summary.data(FolderModel::PathRole).isValid());
+    QVERIFY(!summary.flags().testFlag(Qt::ItemIsSelectable));
+    QVERIFY(summary.flags().testFlag(Qt::ItemNeverHasChildren));
+    model.refreshFolder(summary);
+    QVERIFY(!model.canFetchMore(summary));
+    QVERIFY(!model.hasChildren(summary));
 
-void tst_FolderModel::testExpandDuringCount()
-{
-    FolderModel model;
-    QVERIFY(model.addFolder(m_testDir1));
-    const auto root = model.index(0, 0);
-    model.requestImageCounts({root});
-    QVERIFY(fetchMoreAndWait(model, root));
-    QCOMPARE(model.rowCount(root), 2);
-    QCOMPARE(root.data(FolderModel::ImageCountRole), QVariant(0));
-    QVERIFY(!model.canFetchMore(root));
-}
-
-void tst_FolderModel::testReplaceRootDuringCount()
-{
-    QTemporaryDir dir;
-    QVERIFY(dir.isValid());
-    QVERIFY(QFile(dir.filePath("one.jpg")).open(QIODevice::WriteOnly));
-    FolderModel model;
-    QVERIFY(model.addFolder(dir.path()));
-    QSignalSpy changes(&model, &FolderModel::dataChanged);
-    model.requestImageCounts({model.index(0, 0)});
-    model.setRootFolders({m_testDir3});
-    const auto replacement = model.index(0, 0);
-    model.requestImageCounts({replacement});
-    QTRY_COMPARE(replacement.data(FolderModel::ImageCountRole), QVariant(0));
-    QCOMPARE(changes.size(), 1);
+    QVERIFY(fetchMoreAndWait(model, first));
+    QCOMPARE(model.rowCount(first), 1);
+    QCOMPARE(model.index(0, 0, first).data().toString(), QStringLiteral("1 张图片（subdir_a）"));
+    QCOMPARE(summary.data(FolderModel::ImageCountRole), QVariant(2));
 }
 
 void tst_FolderModel::testDataToolTipRole()
@@ -392,9 +368,11 @@ void tst_FolderModel::testHasChildren()
     // Even empty dirs report true before fetching (optimistic)
     QVERIFY(model.hasChildren(dir3Idx));
 
-    // After fetching dir3 (empty), hasChildren should return false
+    // An empty directory still exposes a read-only zero count.
     QVERIFY(fetchMoreAndWait(model, dir3Idx));
-    QVERIFY(!model.hasChildren(dir3Idx));
+    QVERIFY(model.hasChildren(dir3Idx));
+    QCOMPARE(model.rowCount(dir3Idx), 1);
+    QCOMPARE(model.index(0, 0, dir3Idx).data(FolderModel::ImageCountRole), QVariant(0));
 
     // dir1 should still have children after fetch
     QVERIFY(fetchMoreAndWait(model, dir1Idx));
@@ -412,7 +390,7 @@ void tst_FolderModel::testFetchMore()
 
     QVERIFY(fetchMoreAndWait(model, rootIdx));
     QVERIFY(!model.canFetchMore(rootIdx)); // Now fetched
-    QCOMPARE(model.rowCount(rootIdx), 2); // subA and subB
+    QCOMPARE(model.rowCount(rootIdx), 3); // subA, subB and the summary
 }
 
 void tst_FolderModel::testFetchMoreAsync()
@@ -436,7 +414,7 @@ void tst_FolderModel::testFetchMoreAsync()
     QCOMPARE(finishSpy.count(), 1);
 
     // Verify data is populated
-    QCOMPARE(model.rowCount(rootIdx), 2);
+    QCOMPARE(model.rowCount(rootIdx), 3);
 }
 
 void tst_FolderModel::testRefreshDuringInflightFetch_dropsStaleResult()
@@ -492,7 +470,7 @@ void tst_FolderModel::testFetchMoreNoDuplicate()
     QVERIFY(finishSpy.wait(5000));
     // Only one fetchFinished signal
     QCOMPARE(finishSpy.count(), 1);
-    QCOMPARE(model.rowCount(rootIdx), 2);
+    QCOMPARE(model.rowCount(rootIdx), 3);
 }
 
 void tst_FolderModel::testIndex()
