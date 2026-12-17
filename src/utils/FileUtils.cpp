@@ -17,6 +17,12 @@ QString lowerSuffix(const QString &fileName)
 namespace FileUtils
 {
 
+bool hasSupportedImageExtension(const QString &fileName)
+{
+    static const QStringList extensions = supportedImageExtensions();
+    return extensions.contains(lowerSuffix(fileName));
+}
+
 bool isImageFile(const QString &filePath, const QStringList &extensions)
 {
     QFileInfo fi(filePath);
@@ -183,22 +189,40 @@ void scanForImagesBatched(
     emitProgress(true);
 }
 
-QStringList getSubdirectories(const QString &dirPath)
+QStringList getSubdirectories(const QString &dirPath, int *imageCount,
+                              const std::shared_ptr<ScanCancelToken> &cancelToken)
 {
     QStringList result;
-
+    if (imageCount) {
+        *imageCount = -1;
+    }
     QDir dir(dirPath);
-    if (!dir.exists()) {
+    if (!dir.exists() || !dir.isReadable()) {
         return result;
     }
 
-    const QFileInfoList entries = dir.entryInfoList(
-        QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name);
-
-    for (const QFileInfo &fi : entries) {
-        result << fi.absoluteFilePath();
+    // Keep directory links navigable, but skip file links just like scanForImagesBatched.
+    int count = 0;
+    QDir::Filters filters = QDir::Dirs | QDir::NoDotAndDotDot;
+    if (imageCount) {
+        filters |= QDir::Files;
     }
-
+    QDirIterator it(dirPath, filters);
+    while (it.hasNext()) {
+        if (cancelToken && cancelToken->isCancelled()) {
+            return {};
+        }
+        const QFileInfo entry = it.nextFileInfo();
+        if (entry.isDir()) {
+            result << entry.absoluteFilePath();
+        } else if (!entry.isSymLink() && hasSupportedImageExtension(entry.fileName())) {
+            ++count;
+        }
+    }
+    if (imageCount) {
+        *imageCount = count;
+    }
+    result.sort();
     return result;
 }
 

@@ -1016,8 +1016,12 @@ bool SshBackend::testConnection(const SshServerConfig &config,
 QStringList SshBackend::listSubdirectories(const QString &sshDirPath,
                                            QString *resolvedDirPathOut,
                                            QString *error,
-                                           const std::shared_ptr<std::atomic_bool> &cancelToken)
+                                           const std::shared_ptr<std::atomic_bool> &cancelToken,
+                                           int *imageCount)
 {
+    if (imageCount) {
+        *imageCount = -1;
+    }
     QVector<SftpEntry> entries;
     QString resolvedRemote;
     if (!listEntries(sshDirPath, &entries, &resolvedRemote, true, error, cancelToken)) {
@@ -1029,8 +1033,12 @@ QStringList SshBackend::listSubdirectories(const QString &sshDirPath,
         *resolvedDirPathOut = SshPath::make(parsed.serverId, resolvedRemote);
     }
 
+    int count = 0;
     QStringList subdirs;
     for (const SftpEntry &entry : entries) {
+        if (imageCount && entry.isFile && FileUtils::hasSupportedImageExtension(entry.name)) {
+            ++count;
+        }
         if (!entry.isDir) {
             continue;
         }
@@ -1039,6 +1047,9 @@ QStringList SshBackend::listSubdirectories(const QString &sshDirPath,
             continue;
         }
         subdirs.append(SshPath::make(parsed.serverId, entry.fullRemotePath));
+    }
+    if (imageCount) {
+        *imageCount = count;
     }
 
     std::sort(subdirs.begin(), subdirs.end(), [](const QString &a, const QString &b) {

@@ -35,7 +35,8 @@ public:
         IsSshRole,
         IsSshServerRootRole,
         ServerIdRole,
-        LastErrorRole
+        LastErrorRole,
+        ImageCountRole
     };
 
     explicit FolderModel(QObject *parent = nullptr);
@@ -53,6 +54,9 @@ public:
     bool hasChildren(const QModelIndex &parent = QModelIndex()) const override;
     bool canFetchMore(const QModelIndex &parent) const override;
     void fetchMore(const QModelIndex &parent) override;
+
+    // Fill available background slots without expanding folders or inserting children.
+    void requestImageCounts(const QModelIndexList &visibleRows);
 
     // ---- Local folder management API ----
 
@@ -156,11 +160,14 @@ signals:
     void fetchFailed(const QModelIndex &index, const QString &errorMessage);
 
 private:
+    class ListingWatcher;
+
     struct FetchResult
     {
         QStringList subdirs;
         QString resolvedPath;
         QString error;
+        int imageCount = -1;
         bool ok = true;
     };
 
@@ -179,7 +186,9 @@ private:
         quint64 generation = 0;
         QList<FolderNode *> children;
         bool fetched = false;   // Whether subdirectories have been loaded
-        bool fetching = false;  // Whether an async fetch is in progress
+        bool fetching = false;  // Whether the view requested the children
+        int imageCount = -1;
+        bool countRequested = false;
 
         ~FolderNode() { qDeleteAll(children); }
     };
@@ -195,13 +204,14 @@ private:
     void clearChildren(FolderNode *node);
     void unregisterSubtree(FolderNode *node);
 
+    void startListing(FolderNode *node);
     void onFetchFinished(FolderNode *node, quint64 generation, const FetchResult &result);
     void cancelAllWatchers();
     void cancelWatchersForSubtree(FolderNode *node);
     void reindexRoots();
     static QString formatSshServerRootLabel(const QString &serverLabel, const QString &remotePath);
 
-    QMap<FolderNode *, QFutureWatcher<FetchResult> *> m_activeWatchers;
+    QMap<FolderNode *, ListingWatcher *> m_activeWatchers;
     quint64 m_nextNodeGeneration = 1;
 };
 

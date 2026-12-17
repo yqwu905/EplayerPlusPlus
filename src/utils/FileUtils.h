@@ -75,6 +75,9 @@ struct ScanOptions {
 bool isImageFile(const QString &filePath,
                  const QStringList &extensions = supportedImageExtensions());
 
+// For entries already known to be files, including remote directory entries.
+bool hasSupportedImageExtension(const QString &fileName);
+
 /**
  * @brief Scan a directory for image files.
  * @param dirPath Path to the directory to scan.
@@ -96,9 +99,11 @@ void scanForImagesBatched(
 /**
  * @brief Get immediate subdirectories of a given directory.
  * @param dirPath Path to the parent directory.
+ * @param imageCount Optional count of images directly in this directory, or -1 if unavailable.
  * @return List of absolute paths to subdirectories.
  */
-QStringList getSubdirectories(const QString &dirPath);
+QStringList getSubdirectories(const QString &dirPath, int *imageCount = nullptr,
+                              const std::shared_ptr<ScanCancelToken> &cancelToken = {});
 
 } // namespace FileUtils
 

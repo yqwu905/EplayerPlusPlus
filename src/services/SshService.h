@@ -92,7 +92,8 @@ public:
     QStringList listSubdirectories(const QString &sshDirPath,
                                    QString *resolvedDirPathOut = nullptr,
                                    QString *error = nullptr,
-                                   const std::shared_ptr<std::atomic_bool> &cancelToken = {});
+                                   const std::shared_ptr<std::atomic_bool> &cancelToken = {},
+                                   int *imageCount = nullptr);
 
     bool listEntries(const QString &sshDirPath,
                      QVector<SftpEntry> *entriesOut,

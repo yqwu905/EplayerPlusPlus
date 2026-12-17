@@ -28,6 +28,9 @@ private slots:
     void testRefreshFolder();
     void testRefreshAll();
     void testDataDisplayRole();
+    void testImageCountOnDemand();
+    void testExpandDuringCount();
+    void testReplaceRootDuringCount();
     void testDataToolTipRole();
     void testDataPathRole();
     void testDataIsRootRole();
@@ -264,6 +267,70 @@ void tst_FolderModel::testDataDisplayRole()
     QModelIndex idx = model.index(0, 0);
     QString displayName = model.data(idx, Qt::DisplayRole).toString();
     QCOMPARE(displayName, "dir1");
+}
+
+void tst_FolderModel::testImageCountOnDemand()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    QVERIFY(QDir(dir.path()).mkdir("child.jpg"));
+    for (const auto &name : {"a.JpG", "b.png", "video.mp4", "notes.txt", "child.jpg/c.bmp"}) {
+        QVERIFY(QFile(dir.filePath(name)).open(QIODevice::WriteOnly));
+    }
+
+    FolderModel model;
+    QVERIFY(model.addFolder(dir.path()));
+    const auto root = model.index(0, 0);
+    QSignalSpy fetches(&model, &FolderModel::fetchStarted);
+    QSignalSpy changes(&model, &FolderModel::dataChanged);
+    model.requestImageCounts({root});
+    model.requestImageCounts({root});
+    QTRY_COMPARE(root.data(FolderModel::ImageCountRole), QVariant(2));
+    QCOMPARE(changes.size(), 1);
+    QCOMPARE(fetches.size(), 0);
+    QCOMPARE(model.rowCount(root), 0);
+    QVERIFY(model.canFetchMore(root));
+    QCOMPARE(model.filePath(root), dir.path());
+
+    QVERIFY(fetchMoreAndWait(model, root));
+    const auto child = model.index(0, 0, root);
+    QCOMPARE(child.data().toString(), "child.jpg");
+    model.requestImageCounts({child});
+    QTRY_COMPARE(child.data(FolderModel::ImageCountRole), QVariant(1));
+
+    QVERIFY(QFile::remove(dir.filePath("child.jpg/c.bmp")));
+    model.refreshFolder(child);
+    QVERIFY(!child.data(FolderModel::ImageCountRole).isValid());
+    model.requestImageCounts({child});
+    QTRY_COMPARE(child.data(FolderModel::ImageCountRole), QVariant(0));
+}
+
+void tst_FolderModel::testExpandDuringCount()
+{
+    FolderModel model;
+    QVERIFY(model.addFolder(m_testDir1));
+    const auto root = model.index(0, 0);
+    model.requestImageCounts({root});
+    QVERIFY(fetchMoreAndWait(model, root));
+    QCOMPARE(model.rowCount(root), 2);
+    QCOMPARE(root.data(FolderModel::ImageCountRole), QVariant(0));
+    QVERIFY(!model.canFetchMore(root));
+}
+
+void tst_FolderModel::testReplaceRootDuringCount()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    QVERIFY(QFile(dir.filePath("one.jpg")).open(QIODevice::WriteOnly));
+    FolderModel model;
+    QVERIFY(model.addFolder(dir.path()));
+    QSignalSpy changes(&model, &FolderModel::dataChanged);
+    model.requestImageCounts({model.index(0, 0)});
+    model.setRootFolders({m_testDir3});
+    const auto replacement = model.index(0, 0);
+    model.requestImageCounts({replacement});
+    QTRY_COMPARE(replacement.data(FolderModel::ImageCountRole), QVariant(0));
+    QCOMPARE(changes.size(), 1);
 }
 
 void tst_FolderModel::testDataToolTipRole()
