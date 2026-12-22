@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
 
 project(ImageCompare
-    VERSION 1.15.0
+    VERSION 1.15.1
     LANGUAGES CXX
     DESCRIPTION "Cross-platform image comparison tool"
 )

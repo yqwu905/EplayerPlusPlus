@@ -13,6 +13,8 @@
 
 namespace
 {
+constexpr int maxMessageSize = 128 * 1024;
+
 QString endpoint()
 {
     const auto profile = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
@@ -32,13 +34,15 @@ ComparisonLinkHandler::ComparisonLinkHandler()
     m_server.setSocketOptions(QLocalServer::UserAccessOption);
     connect(&m_server, &QLocalServer::newConnection, this, [this] {
         auto *client = m_server.nextPendingConnection();
-        client->setReadBufferSize(128 * 1024);
+        client->setReadBufferSize(maxMessageSize);
         QTimer::singleShot(5000, client, &QObject::deleteLater);
         connect(client, &QLocalSocket::disconnected, client, &QObject::deleteLater);
         auto receive = [this, client] {
             if (client->canReadLine()) {
                 const auto url = QUrl::fromEncoded(client->readLine().trimmed(), QUrl::StrictMode);
-                client->disconnectFromServer();
+                // Acknowledge a complete URL before the launcher exits.
+                client->write("1", 1);
+                client->flush();
                 emit openRequested(url);
             }
         };
@@ -64,10 +68,12 @@ bool ComparisonLinkHandler::forwardOrListen(const QStringList &arguments)
         if (client.waitForConnected(500)) {
             if (!link.isEmpty()) {
                 const QByteArray data = QUrl(link, QUrl::StrictMode).toEncoded() + '\n';
-                if (client.write(data) == data.size() &&
-                    (client.bytesToWrite() == 0 || client.waitForBytesWritten(1000))) {
-                    client.disconnectFromServer();
-                    return true;
+                if (data.size() <= maxMessageSize && client.write(data) == data.size()) {
+                    client.flush();
+                    if ((client.bytesAvailable() || client.waitForReadyRead(3000)) &&
+                        client.read(1) == "1") {
+                        return true;
+                    }
                 }
             }
         } else {
