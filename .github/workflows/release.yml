@@ -227,7 +227,8 @@ jobs:
   build-macos:
     # Qt 6.7.2's macOS desktop package still links AGL; macos-latest currently
     # resolves to macos-26-arm64 where AGL.framework is no longer present.
-    runs-on: macos-15
+    # Build the x64 package on Intel to avoid the macOS Arm runner queue.
+    runs-on: macos-15-intel
     steps:
       - name: Checkout
         uses: actions/checkout@v4
