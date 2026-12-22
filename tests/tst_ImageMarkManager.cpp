@@ -616,6 +616,9 @@ void tst_ImageMarkManager::concurrentSetMark_keepsJournalParsable()
     QVERIFY(sentinelImage.save(sentinelPath));
     QVERIFY(manager.setMarkForImage(dir.path(), sentinelPath, "D"));
     QTRY_COMPARE(manager.markForImage(dir.path(), sentinelPath), QStringLiteral("D"));
+    // The in-memory mark is visible before the writer finishes its last append.
+    QTRY_COMPARE(lastJournalEntry(manager, dir.path()).value("path").toString(),
+                 QStringLiteral("sentinel.png"));
 
     // Every line in the journal (if it still exists - compaction may have
     // discarded it) must parse as a valid JSON object. No interleaving means
