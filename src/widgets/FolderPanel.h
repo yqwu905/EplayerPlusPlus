@@ -47,6 +47,8 @@ public slots:
     void clearFolders();
 
 signals:
+    void comparisonUrlRequested(const QUrl &url);
+
     /**
      * @brief Emitted when a folder (local or SSH) is requested to be added to comparison.
      * @param path Absolute local path or virtual ssh:// path of the folder.

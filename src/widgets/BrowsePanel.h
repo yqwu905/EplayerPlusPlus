@@ -12,6 +12,7 @@
 #include <QVector>
 
 #include "services/VlmAnnotationService.h"
+#include "utils/ComparisonLink.h"
 
 class QHBoxLayout;
 class QLabel;
@@ -49,6 +50,8 @@ public:
 
     void setImageMarkManager(ImageMarkManager *manager);
     void setSshService(SshService *sshService);
+    void openComparison(const QList<ComparisonLink::Column> &columns);
+    QList<ComparisonLink::Column> comparisonColumns() const;
 
     /**
      * @brief Enable/disable fuzzy file-name matching for Alt+click selection.
@@ -92,7 +95,7 @@ signals:
     /**
      * @brief Emitted when the image selection changes.
      *
-     * Each inner list contains {folderPath, imagePath} pairs for selected images.
+     * An empty image path reserves the position of an unselected duplicate folder.
      */
     void selectionChanged(const QList<QPair<QString, QString>> &selectedImages);
     void scanStatusChanged(const QString &statusText);
@@ -179,6 +182,7 @@ private:
         ImageListModel *model = nullptr;
         int discoveredCount = 0;
         bool scanFinished = false;
+        QString requestedFileName;
         QTimer *scrollIdle = nullptr;
         QElapsedTimer lastScroll;
         int scrollPosition = 0;

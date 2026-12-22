@@ -165,9 +165,15 @@ jobs:
           SetupIconFile=resources\icons\app.ico
           UninstallDisplayIcon={app}\${appName}.exe
           UninstallDisplayName=$appName
+          ChangesAssociations=yes
 
           [Files]
           Source: "deploy\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+          [Registry]
+          Root: HKA; Subkey: "Software\Classes\imagecompare"; ValueType: string; ValueName: ""; ValueData: "URL:ImageCompare"; Flags: uninsdeletekey
+          Root: HKA; Subkey: "Software\Classes\imagecompare"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
+          Root: HKA; Subkey: "Software\Classes\imagecompare\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\ImageCompare.exe"" ""%1"""
 
           [Icons]
           Name: "{group}\$appName"; Filename: "{app}\${appName}.exe"
@@ -250,34 +256,6 @@ jobs:
       - name: Deploy Qt (macdeployqt)
         run: |
           APP_PATH="build/src/ImageCompare.app"
-          if [ ! -d "$APP_PATH" ]; then
-            # If not built as a .app bundle, create one manually
-            mkdir -p deploy/ImageCompare.app/Contents/MacOS
-            cp build/src/ImageCompare deploy/ImageCompare.app/Contents/MacOS/
-            cat > deploy/ImageCompare.app/Contents/Info.plist << 'EOF'
-          <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-          <plist version="1.0">
-          <dict>
-            <key>CFBundleExecutable</key>
-            <string>ImageCompare</string>
-            <key>CFBundleIdentifier</key>
-            <string>com.eplayerplusplus.imagecompare</string>
-            <key>CFBundleName</key>
-            <string>ImageCompare</string>
-            <key>CFBundleVersion</key>
-            <string>0.1.0</string>
-            <key>CFBundleShortVersionString</key>
-            <string>0.1.0</string>
-            <key>CFBundlePackageType</key>
-            <string>APPL</string>
-            <key>LSMinimumSystemVersion</key>
-            <string>12.0</string>
-          </dict>
-          </plist>
-          EOF
-            APP_PATH="deploy/ImageCompare.app"
-          fi
           macdeployqt "$APP_PATH" -dmg
           # Find the dmg file
           DMG_FILE=$(find . -name "*.dmg" -maxdepth 3 | head -1)
@@ -359,7 +337,8 @@ jobs:
           [Desktop Entry]
           Type=Application
           Name=ImageCompare
-          Exec=ImageCompare
+          Exec=ImageCompare %u
+          MimeType=x-scheme-handler/imagecompare;
           Icon=imagecompare
           Categories=Graphics;
           Comment=Cross-platform image comparison tool
@@ -419,6 +398,7 @@ jobs:
           dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
           export LD_LIBRARY_PATH="$dir/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
           export QT_PLUGIN_PATH="$dir/plugins"
+          export IMAGECOMPARE_LAUNCHER="$dir/run-imagecompare"
           exec "$dir/ImageCompare" "$@"
           EOF
             chmod +x "$bundle/run-imagecompare"

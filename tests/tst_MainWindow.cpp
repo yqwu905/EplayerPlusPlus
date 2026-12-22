@@ -7,6 +7,8 @@
 #include <QGuiApplication>
 #include <QImage>
 #include <QLabel>
+#include <QLineEdit>
+#include <QMessageBox>
 #include <QLayout>
 #include <QListView>
 #include <QMenu>
@@ -22,6 +24,9 @@
 #include <algorithm>
 
 #include "app/MainWindow.h"
+#include "MockSftpDevice.h"
+#include "models/FolderModel.h"
+#include "services/SshService.h"
 #include "models/CompareSession.h"
 #include "models/ImageListModel.h"
 #include "widgets/BrowsePanel.h"
@@ -74,6 +79,8 @@ private slots:
     void commandBar_reverseSwapDirectionControlsComparePanel();
     void commandBar_imageNameOverlayControlsComparePanel();
     void commandBar_copyComparisonImageButtonCopiesToClipboard();
+    void comparisonLink_opensLocalAndSshColumns();
+    void comparisonLink_replacesSessionAndKeepsDuplicatePositions();
     void darkAppearance_updatesChromeAndPersists();
     void directionKeys_navigateBrowseSelection();
     void browsePanel_notCollapsibleButHidableByToggle();
@@ -136,6 +143,103 @@ bool tst_MainWindow::isRowSelected(QListView *view, int row)
         return false;
     }
     return model->isSelected(row);
+}
+
+void tst_MainWindow::comparisonLink_opensLocalAndSshColumns()
+{
+    QTemporaryDir local;
+    QTemporaryDir remote;
+    QVERIFY(local.isValid() && remote.isValid());
+    QImage image(16, 16, QImage::Format_RGB32);
+    image.fill(Qt::red);
+    for (int i = 0; i < 24; ++i) {
+        QVERIFY(image.save(local.filePath(QStringLiteral("%1.png").arg(i))));
+    }
+    QVERIFY(image.save(local.filePath(QStringLiteral("z #&+.png"))));
+    image.fill(Qt::green);
+    QVERIFY(image.save(remote.filePath(QStringLiteral("result.png"))));
+    MainWindow window;
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    auto *ssh = window.findChild<SshService *>();
+    ssh->backend()->setTransportFactory([path = remote.path()](const auto &, const auto &, auto *) {
+        SshBackend::CustomTransport transport;
+        transport.device = std::make_unique<MockSftpDevice>(path);
+        return transport;
+    });
+    SshServerConfig server;
+    server.id = QStringLiteral("main-test");
+    server.host = QStringLiteral("mock.invalid");
+    server.name = QStringLiteral("gpu");
+    ssh->backend()->upsertServer(server);
+    ssh->backend()->originalCache().setLimit(0);
+
+    auto *tabs = window.findChild<QTabBar *>(QStringLiteral("compareModeTabs"));
+    auto *input = window.findChild<QLineEdit *>(QStringLiteral("folderPathInput"));
+    auto *filter = window.findChild<QLineEdit *>(QStringLiteral("fileNameFilterEdit"));
+    auto *copy = window.findChild<QAction *>(QStringLiteral("copyComparisonLinkAction"));
+    QVERIFY(tabs && input && filter && copy);
+    QVERIFY(!copy->isEnabled());
+    filter->setText(QStringLiteral("hidden"));
+    tabs->setCurrentIndex(1);
+    const auto url = ComparisonLink::create({{local.path(), "z #&+.png"},
+                                             {"ssh://main-test/~/", "result.png"}}, {server});
+    input->setText(url);
+    QTest::keyClick(input, Qt::Key_Return);
+    QCOMPARE(tabs->currentIndex(), 0);
+    QVERIFY(filter->text().isEmpty());
+
+    const QStringList expected{local.path(), QStringLiteral("ssh://main-test/~")};
+    QCOMPARE(window.findChild<CompareSession *>()->folders(), expected);
+    QCOMPARE(window.findChild<FolderModel *>()->rootFolderPaths(), expected);
+    const auto views = sortedViews(*window.findChild<BrowsePanel *>());
+    QCOMPARE(views.size(), 2);
+    QTRY_VERIFY(isRowSelected(views[0], 24));
+    QTRY_VERIFY(isRowSelected(views[1], 0));
+    QTRY_VERIFY(views[0]->visualRect(views[0]->model()->index(24, 0)).intersects(views[0]->viewport()->rect()));
+    const auto cells = window.findChild<ComparePanel *>()->findChildren<ZoomableImageWidget *>();
+    QCOMPARE(cells.size(), 2);
+    QTRY_VERIFY(!cells[0]->image().isNull() && !cells[1]->image().isNull());
+    QCOMPARE(cells[0]->image().pixelColor(0, 0), QColor(Qt::red));
+    QCOMPARE(cells[1]->image().pixelColor(0, 0), QColor(Qt::green));
+    QVERIFY(copy->isEnabled());
+    copy->trigger();
+    QCOMPARE(QGuiApplication::clipboard()->text(), url);
+}
+
+void tst_MainWindow::comparisonLink_replacesSessionAndKeepsDuplicatePositions()
+{
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    QImage image(16, 16, QImage::Format_RGB32);
+    image.fill(Qt::red);
+    QVERIFY(image.save(folder.filePath("a.png")));
+    image.fill(Qt::blue);
+    QVERIFY(image.save(folder.filePath("b.png")));
+    MainWindow window;
+    const auto path = folder.path();
+    window.openComparisonUrl(QUrl(ComparisonLink::create({{path, "a.png"}}, {})));
+    window.openComparisonUrl(QUrl(ComparisonLink::create({{path, "absent.png"}, {path, "b.png"}}, {})));
+    auto *browse = window.findChild<BrowsePanel *>();
+    const auto views = sortedViews(*browse);
+    QCOMPARE(views.size(), 2);
+    QTRY_VERIFY(isRowSelected(views[1], 1));
+    const auto progress = browse->findChildren<QLabel *>("compareColumnProgressLabel");
+    QCOMPARE(progress.size(), 2);
+    QTRY_VERIFY(progress[0]->text().contains("absent.png"));
+    QVERIFY(!isRowSelected(views[0], 0));
+    const auto cells = window.findChild<ComparePanel *>()->findChildren<ZoomableImageWidget *>();
+    QCOMPARE(cells.size(), 2);
+    QTRY_VERIFY(!cells[1]->image().isNull());
+    QCOMPARE(cells[1]->image().pixelColor(0, 0), QColor(Qt::blue));
+    QVERIFY(cells[0]->image().isNull());
+
+    window.openComparisonUrl(QUrl(QStringLiteral("imagecompare://compare?dir=ssh://unknown/x")));
+    auto *warning = window.findChild<QMessageBox *>();
+    QVERIFY(warning && warning->text().contains("SSH"));
+    warning->accept();
+    QCOMPARE(window.findChild<CompareSession *>()->folders(), QStringList({path, path}));
+    QVERIFY(isRowSelected(views[1], 1));
 }
 
 void tst_MainWindow::commandBar_removesDeadMenuAndBrowseButtons()

@@ -45,7 +45,13 @@ void tst_SettingsDialog::containsVlmSettingsTab()
     QVERIFY(test != nullptr);
     QVERIFY(save != nullptr);
 
+#if defined(Q_OS_WIN) || defined(Q_OS_LINUX)
+    QCOMPARE(tabs->count(), 2);
+    QCOMPARE(tabs->tabText(1), QStringLiteral("对比链接"));
+    QVERIFY(dialog.findChild<QPushButton *>(QStringLiteral("registerComparisonLinksButton")));
+#else
     QCOMPARE(tabs->count(), 1);
+#endif
     QCOMPARE(tabs->tabText(0), QStringLiteral("VLM"));
     QCOMPARE(baseUrl->text(), QStringLiteral("https://api.openai.com/v1"));
     QVERIFY(!save->isEnabled());

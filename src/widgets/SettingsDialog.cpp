@@ -1,5 +1,6 @@
 #include "SettingsDialog.h"
 #include "VlmProviderSettingsDialog.h"
+#include "services/ComparisonLinkHandler.h"
 #include "services/ImageLoader.h"
 
 #include "services/SshService.h"
@@ -106,6 +107,33 @@ SettingsDialog::SettingsDialog(SettingsManager *settingsManager,
             watcher->setFuture(imageLoader->clearDiskThumbnailCache());
         });
     }
+#if defined(Q_OS_WIN) || defined(Q_OS_LINUX)
+    auto *linksPage = new QWidget(m_tabWidget);
+    auto *linksLayout = new QVBoxLayout(linksPage);
+    auto *hint = new QLabel(tr("将当前版本设为 imagecompare:// 链接的默认打开方式。"
+                               "注册后，点击链接即可打开指定目录和图片。"), linksPage);
+    hint->setWordWrap(true);
+    auto *registerButton = new QPushButton(tr("注册对比链接"), linksPage);
+    registerButton->setObjectName(QStringLiteral("registerComparisonLinksButton"));
+    auto *result = new QLabel(linksPage);
+    linksLayout->addWidget(hint);
+    linksLayout->addWidget(registerButton, 0, Qt::AlignLeft);
+    linksLayout->addWidget(result);
+    linksLayout->addStretch();
+    m_tabWidget->addTab(linksPage, tr("对比链接"));
+    connect(registerButton, &QPushButton::clicked, this, [linksPage, registerButton, result] {
+        registerButton->setEnabled(false);
+        result->setText(tr("正在注册…"));
+        auto *watcher = new QFutureWatcher<bool>(linksPage);
+        connect(watcher, &QFutureWatcher<bool>::finished, linksPage, [watcher, registerButton, result] {
+            registerButton->setEnabled(true);
+            result->setText(watcher->result() ? tr("已注册，可点击链接打开对比。")
+                                              : tr("注册失败。可将链接粘贴到左侧路径栏打开。"));
+            watcher->deleteLater();
+        });
+        watcher->setFuture(QtConcurrent::run(&ComparisonLinkHandler::registerForCurrentUser));
+    });
+#endif
     root->addWidget(m_tabWidget, 1);
 
     auto *buttons = new QHBoxLayout();

@@ -14,8 +14,11 @@
 #include "services/CategoryExporter.h"
 #include "services/SshService.h"
 #include "models/CompareSession.h"
+#include "models/FolderModel.h"
+#include "utils/ComparisonLink.h"
 #include "utils/SshTypes.h"
 
+#include <QClipboard>
 #include <QSplitter>
 #include <QMenuBar>
 #include <QMenu>
@@ -569,6 +572,24 @@ QWidget *MainWindow::createCommandBar()
                                         /*inOptionsGroup=*/true);
     copyButton->setAccessibleName(QStringLiteral("复制对比图"));
 
+    auto *copyLink = new QAction(tr("复制对比链接"), bar);
+    copyLink->setObjectName(QStringLiteral("copyComparisonLinkAction"));
+    copyLink->setToolTip(tr("复制当前各列的目录和选中图片，可在左侧路径栏粘贴打开"));
+    copyLink->setEnabled(false);
+    connect(m_compareSession, &CompareSession::sessionChanged, copyLink, [this, copyLink] {
+        copyLink->setEnabled(m_compareSession->folderCount() > 0);
+    });
+    connect(copyLink, &QAction::triggered, this, [this, copyLink] {
+        const QString url = ComparisonLink::create(m_browsePanel->comparisonColumns(),
+                                                   m_sshService->servers());
+        QApplication::clipboard()->setText(url);
+        copyLink->setText(tr("✓ 已复制链接"));
+        QTimer::singleShot(1500, copyLink, [copyLink] {
+            copyLink->setText(tr("复制对比链接"));
+        });
+    });
+    addButton(copyLink, /*collapsible=*/true, /*inOptionsGroup=*/true);
+
     m_copyFeedbackTimer = new QTimer(this);
     m_copyFeedbackTimer->setSingleShot(true);
     connect(m_copyFeedbackTimer, &QTimer::timeout, this, [this]() {
@@ -830,6 +851,8 @@ QAction *MainWindow::addCommandAction(const QIcon &icon,
 
 void MainWindow::setupConnections()
 {
+    connect(m_folderPanel, &FolderPanel::comparisonUrlRequested,
+            this, &MainWindow::openComparisonUrl);
     connect(m_pages, &QTabBar::currentChanged, this, [this](int page) {
         setVideoPage(page == 1);
     });
@@ -1008,6 +1031,40 @@ void MainWindow::showAboutDialog()
 void MainWindow::startAutomaticUpdates()
 {
     m_updateDialog->startAutomaticChecks();
+}
+
+void MainWindow::openComparisonUrl(const QUrl &url)
+{
+    setWindowState(windowState() & ~Qt::WindowMinimized);
+    show();
+    raise();
+    activateWindow();
+
+    QString error;
+    const auto columns = ComparisonLink::parse(url, m_sshService->servers(), &error);
+    if (columns.isEmpty()) {
+        auto *warning = new QMessageBox(QMessageBox::Warning, tr("无法打开对比链接"),
+                                        error, QMessageBox::Ok, this);
+        warning->setTextFormat(Qt::PlainText);
+        warning->setAttribute(Qt::WA_DeleteOnClose);
+        warning->open();
+        return;
+    }
+
+    m_fullScreenAction->setChecked(false);
+    m_pages->setCurrentIndex(0);
+    if (m_browseStack->isHidden()) {
+        togglePanel(1);
+    }
+    auto *folders = m_folderPanel->folderModel();
+    for (const auto &column : columns) {
+        if (SshPath::isSshPath(column.folderPath)) {
+            folders->addSshFolder(column.folderPath);
+        } else {
+            folders->addFolder(column.folderPath);
+        }
+    }
+    m_browsePanel->openComparison(columns);
 }
 
 void MainWindow::copyComparisonImage()

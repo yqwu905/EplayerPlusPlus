@@ -1,5 +1,7 @@
 set(SOURCES
     main.cpp
+    services/ComparisonLinkHandler.cpp
+    services/ComparisonLinkHandler.h
     app/MainWindow.cpp
     app/MainWindow.h
     models/FolderModel.cpp
@@ -38,6 +40,8 @@ set(SOURCES
     widgets/ArrowOverlay.h
     widgets/ZoomableImageWidget.cpp
     widgets/ZoomableImageWidget.h
+    utils/ComparisonLink.cpp
+    utils/ComparisonLink.h
     utils/FileUtils.cpp
     utils/FileUtils.h
     utils/ImageUtils.cpp
@@ -77,6 +81,8 @@ set(SOURCES
 
 # ---- Library target for unit testing (excludes main.cpp) ----
 set(LIB_SOURCES
+    services/ComparisonLinkHandler.cpp
+    services/ComparisonLinkHandler.h
     app/MainWindow.cpp
     app/MainWindow.h
     models/FolderModel.cpp
@@ -115,6 +121,8 @@ set(LIB_SOURCES
     widgets/ArrowOverlay.h
     widgets/ZoomableImageWidget.cpp
     widgets/ZoomableImageWidget.h
+    utils/ComparisonLink.cpp
+    utils/ComparisonLink.h
     utils/FileUtils.cpp
     utils/FileUtils.h
     utils/ImageUtils.cpp
@@ -185,6 +193,13 @@ target_link_libraries(ImageCompare PRIVATE
 set_target_properties(ImageCompare PROPERTIES
     WIN32_EXECUTABLE $<BOOL:$<PLATFORM_ID:Windows>>
 )
+
+if(APPLE)
+    set_target_properties(ImageCompare PROPERTIES
+        MACOSX_BUNDLE TRUE
+        MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/Info.plist.in"
+    )
+endif()
 
 # ---- Windows version-info + icon resource ----
 # Without this, ImageCompare.exe has no CompanyName/ProductName/FileVersion,

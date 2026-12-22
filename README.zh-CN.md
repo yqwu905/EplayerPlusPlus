@@ -23,6 +23,28 @@
 - **文件夹列表持久化** —— 关闭后再启动自动恢复，基于 `QSettings`。
 - **Fluent 2 风格** —— 自定义样式表全局应用，三平台外观一致。
 
+## 用链接打开图片对比
+
+选好图片后，点击工具栏的 **复制对比链接**。窗口较窄时可在更多菜单中找到它。点击链接会启动或唤起 ImageCompare，切换到图片对比页，按链接顺序打开各列并滚动到指定图片。也可以在左侧路径栏粘贴链接后按 Enter。
+
+Windows 安装版会自动注册协议。macOS 请把应用移到“应用程序”文件夹并运行一次。Linux 和 Windows 便携版请在 **设置 → 对比链接** 中点击 **注册对比链接**。移动程序后可重新注册。
+
+在两个目录中对比同名图片可以共用一个 `image` 参数。
+
+```text
+imagecompare://compare?dir=/data/reference&dir=ssh://gpu/~/results&image=001.png
+```
+
+不同图片按 `dir` 和 `image` 各自的出现顺序一一对应。相同目录也可以打开多列。
+
+```text
+imagecompare://compare?dir=C:/images&image=before.png&dir=C:/images&image=after.png
+```
+
+- `dir` 使用本地绝对路径或 `ssh://服务器/目录`。请在接收端预先添加 SSH 服务器。可用服务器名称、SSH Config 别名、主机名或配置 ID 唯一匹配，认证沿用本机设置。
+- `image` 使用目录内的完整文件名，区分大小写。省略时只打开目录。逐列指定时，`image=` 可留空一列。缺图时该列会显示提示。
+- 手写链接时对参数值按 UTF-8 做百分号编码。空格用 `%20`，`&` 用 `%26`，`#` 用 `%23`。链接包含目录和文件名，接收端需要有对应的访问权限。
+
 ## 下载
 
 Windows / macOS / Linux 三平台的安装包与便携包发布在 [Releases 页面](https://github.com/yqwu905/EplayerPlusPlus/releases/latest)：

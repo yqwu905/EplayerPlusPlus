@@ -22,6 +22,7 @@
 #include <QToolBar>
 #include <QToolButton>
 #include <QTreeView>
+#include <QUrl>
 #include <QVBoxLayout>
 
 FolderPanel::FolderPanel(SettingsManager *settingsManager,
@@ -124,7 +125,8 @@ void FolderPanel::setupUi()
 
     m_pathInput = new QLineEdit(this);
     m_pathInput->setObjectName(QStringLiteral("folderPathInput"));
-    m_pathInput->setPlaceholderText(tr("输入本地路径或 ssh://服务器/目录 后按 Enter"));
+    m_pathInput->setPlaceholderText(tr("本地路径、SSH 路径或对比链接"));
+    m_pathInput->setToolTip(tr("输入本地路径、ssh://服务器/目录 或 imagecompare://compare 链接后按 Enter"));
     m_pathInput->setClearButtonEnabled(true);
     m_pathInput->setMinimumHeight(30);
     m_pathInput->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
@@ -371,6 +373,11 @@ void FolderPanel::onPathSubmitted()
         return;
     }
 
+    if (inputPath.startsWith(QStringLiteral("imagecompare:"), Qt::CaseInsensitive)) {
+        emit comparisonUrlRequested(QUrl(inputPath, QUrl::StrictMode));
+        m_pathInput->clear();
+        return;
+    }
     if (SshPath::isSshPath(inputPath)) {
         const SshPath::Parsed parsed = SshPath::parse(inputPath);
         if (parsed.valid && m_sshService) {

@@ -35,6 +35,7 @@
 #include <QPushButton>
 #include <QScrollBar>
 #include <QScrollArea>
+#include <QSignalBlocker>
 #include <QSizePolicy>
 #include <QStyledItemDelegate>
 #include <QStyle>
@@ -888,6 +889,33 @@ void BrowsePanel::setFuzzyFileNameMatchEnabled(bool enabled)
     m_fuzzyFileNameMatch = enabled;
 }
 
+void BrowsePanel::openComparison(const QList<ComparisonLink::Column> &columns)
+{
+    m_session->clear();
+    const QSignalBlocker blockName(m_fileNameFilterEdit);
+    const QSignalBlocker blockCategory(m_categoryFilterCombo);
+    m_fileNameFilterEdit->clear();
+    m_categoryFilterCombo->setCurrentIndex(0);
+    m_columnsScrollArea->horizontalScrollBar()->setValue(0);
+    for (const auto &column : columns) {
+        // folderAdded creates the column synchronously. Keep its request with
+        // the model across reordering, removal and asynchronous SSH scans.
+        m_session->addFolder(column.folderPath);
+        m_columns.last().requestedFileName = column.fileName;
+    }
+}
+
+QList<ComparisonLink::Column> BrowsePanel::comparisonColumns() const
+{
+    QList<ComparisonLink::Column> columns;
+    for (const auto &col : m_columns) {
+        const auto rows = col.model->selectedIndices();
+        columns.append({col.model->folderPath(), rows.isEmpty()
+                            ? col.requestedFileName : col.model->fileNameAt(rows.first())});
+    }
+    return columns;
+}
+
 QList<VlmAnnotationService::ColumnSnapshot> BrowsePanel::currentColumnSnapshots() const
 {
     QList<VlmAnnotationService::ColumnSnapshot> snapshots;
@@ -1370,6 +1398,15 @@ void BrowsePanel::onFolderReady(int columnIndex)
     col.discoveredCount = col.model ? col.model->unfilteredImageCount() : col.discoveredCount;
     // finalizeScan may have reordered source rows without changing their count.
     invalidateFileNameMatchIndexes(columnIndex, true);
+
+    if (!col.requestedFileName.isEmpty()) {
+        const int row = col.model->indexOfFileName(col.requestedFileName);
+        if (row >= 0) {
+            col.model->setSelected(row, true);
+            col.view->scrollTo(col.model->index(row), QAbstractItemView::PositionAtCenter);
+            emitSelectionChanged();
+        }
+    }
 
     updateColumnProgressLabel(columnIndex);
     updateGlobalScanStatus();
@@ -1900,10 +1937,27 @@ void BrowsePanel::emitSelectionChanged(bool force)
     }
     QList<QPair<QString, QString>> selected;
 
-    for (const auto &col : m_columns) {
-        QList<int> indices = col.model->selectedIndices();
+    QHash<QString, int> skipped;
+    for (int i = 0; i < m_columns.size(); ++i) {
+        auto &col = m_columns[i];
+        const auto indices = col.model->selectedIndices();
+        const QString folder = col.model->folderPath();
+        if (indices.isEmpty()) {
+            ++skipped[folder];
+            continue;
+        }
+        // A manual pick during a scan takes priority over the link.
+        if (!col.requestedFileName.isEmpty()) {
+            col.requestedFileName.clear();
+            updateColumnProgressLabel(i);
+        }
+        // ComparePanel consumes selections in occurrence order per folder.
+        // A later copy can finish scanning before the first one.
+        for (int n = skipped.take(folder); n > 0; --n) {
+            selected.append({folder, QString()});
+        }
         for (int idx : indices) {
-            selected.append({col.model->folderPath(), col.model->imagePathAt(idx)});
+            selected.append({folder, col.model->imagePathAt(idx)});
         }
     }
 
@@ -2819,6 +2873,12 @@ void BrowsePanel::updateColumnProgressLabel(int columnIndex)
         const QString errText = tr("读取失败：%1").arg(col.model->lastScanError());
         col.progressLabel->setText(errText);
         col.progressLabel->setToolTip(errText);
+        return;
+    }
+    if (col.scanFinished && !col.requestedFileName.isEmpty()) {
+        const QString missing = tr("未找到图片 %1").arg(col.requestedFileName);
+        col.progressLabel->setText(missing);
+        col.progressLabel->setToolTip(missing);
         return;
     }
 

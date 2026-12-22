@@ -46,6 +46,7 @@ public:
     explicit MainWindow(QWidget *parent = nullptr);
     ~MainWindow() override;
     void startAutomaticUpdates();
+    void openComparisonUrl(const QUrl &url);
 
 private:
     void setupUi();

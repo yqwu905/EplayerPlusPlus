@@ -23,6 +23,28 @@ Cross-platform desktop application for browsing and **visually diffing image fol
 - **Folder list persistence** — the folders you added are restored on next launch via `QSettings`.
 - **Fluent 2 styling** — a custom stylesheet applied globally for a consistent look across Windows, macOS, and Linux.
 
+## Open a comparison link
+
+Select your images and choose **复制对比链接** (Copy comparison link) on the toolbar or in its overflow menu. Opening the link launches or activates ImageCompare, switches to image comparison, and scrolls each column to its image. You can also paste the link into the left path field and press Enter.
+
+The Windows installer registers the protocol. On macOS, move the app to Applications and open it once. On Linux and portable Windows, select **设置 → 对比链接 → 注册对比链接** (Settings → Comparison links → Register). Register again if you move the executable.
+
+Use one `image` parameter to select the same filename in multiple directories.
+
+```text
+imagecompare://compare?dir=/data/reference&dir=ssh://gpu/~/results&image=001.png
+```
+
+For different images, pair the ordered `dir` and `image` lists. You can repeat a directory to compare two files within it.
+
+```text
+imagecompare://compare?dir=C:/images&image=before.png&dir=C:/images&image=after.png
+```
+
+- Use an absolute local path or `ssh://server/path` for each `dir`. Configure the SSH server on the receiving machine first. Use a unique saved name, SSH config alias, hostname or server ID. Authentication uses local settings.
+- Supply exact, case-sensitive filenames including extensions. Omit `image` to open folders only, or leave an individual `image=` empty in a per-column list. A missing image is flagged in its column.
+- Percent-encode UTF-8 query values when building links manually. Use `%20` for spaces, `%26` for `&` and `%23` for `#`. Links contain paths and filenames. Recipients need access to the referenced directories.
+
 ## Download
 
 Pre-built installers and portable archives for Windows, macOS, and Linux are published on the [Releases page](https://github.com/yqwu905/EplayerPlusPlus/releases/latest):

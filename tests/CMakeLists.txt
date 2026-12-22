@@ -17,6 +17,8 @@ endfunction()
 
 # ---- Unit tests ----
 add_unit_test(tst_FileUtils tst_FileUtils.cpp)
+add_unit_test(tst_ComparisonLink tst_ComparisonLink.cpp)
+add_unit_test(tst_ComparisonLinkHandler tst_ComparisonLinkHandler.cpp)
 add_unit_test(tst_ImageUtils tst_ImageUtils.cpp)
 add_unit_test(tst_SettingsManager tst_SettingsManager.cpp)
 add_unit_test(tst_ImageMarkManager tst_ImageMarkManager.cpp)
