@@ -319,9 +319,12 @@ void tst_ImageListModel::testDataMarkRole_loadsExistingJson()
     ImageMarkManager reader;
     ImageListModel model;
     model.setImageMarkManager(&reader);
+    // Directory scanning and mark replay finish on independent worker pools.
+    QSignalSpy marksLoaded(&reader, &ImageMarkManager::folderLoaded);
     setFolderAndWait(model, dir.path());
 
     QCOMPARE(model.imageCount(), 1);
+    QTRY_VERIFY(!marksLoaded.isEmpty());
     QCOMPARE(model.markAt(0), QStringLiteral("C"));
     QCOMPARE(model.data(model.index(0), ImageListModel::MarkRole).toString(),
              QStringLiteral("C"));
