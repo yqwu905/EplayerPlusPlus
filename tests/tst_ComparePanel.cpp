@@ -29,6 +29,7 @@ class tst_ComparePanel : public QObject
     Q_OBJECT
 
 private slots:
+    void emptyMatch_clearsPreviousImageInThatColumn();
     void layout_oneToThreeImages_singleRow();
     void layout_manyFolders_wrapsIntoGrid();
     void compareButtons_nMinusOnePerImage();
@@ -122,6 +123,31 @@ void tst_ComparePanel::acceptNextRenameDialog(const QString &name)
         }
         dialog->accept();
     });
+}
+
+void tst_ComparePanel::emptyMatch_clearsPreviousImageInThatColumn()
+{
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    const auto path = createImageInFolder(root.path(), "image.png", Qt::red);
+    QVERIFY(!path.isEmpty());
+    CompareSession session;
+    ComparePanel panel(&session, nullptr);
+    panel.resize(900, 500);
+    panel.show();
+    QVERIFY(session.addFolder(root.path()));
+    QVERIFY(session.addFolder(root.path()));
+    panel.setSelectedImages({{root.path(), path}, {root.path(), path}});
+    QCoreApplication::processEvents();
+    const auto cells = sortedCells(panel);
+    QCOMPARE(cells.size(), 2);
+    auto *first = cells[0]->findChild<ZoomableImageWidget *>();
+    auto *second = cells[1]->findChild<ZoomableImageWidget *>();
+    QVERIFY(first && first->hasImage());
+    QVERIFY(second && second->hasImage());
+    panel.setSelectedImages({{root.path(), {}}, {root.path(), path}});
+    QVERIFY(!first->hasImage());
+    QVERIFY(second->hasImage());
 }
 
 void tst_ComparePanel::layout_oneToThreeImages_singleRow()

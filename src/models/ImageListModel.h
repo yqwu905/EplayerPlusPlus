@@ -80,6 +80,9 @@ public:
      */
     QString imagePathAt(int index) const;
 
+    // Snapshot of every row passing the current filters, in display order.
+    QStringList imagePaths() const;
+
     /**
      * @brief Get the filename (without path) at a given index.
      */
@@ -187,6 +190,7 @@ public:
      */
     void invalidateThumbnailCache();
     void setThumbnailDeliveryEnabled(bool enabled);
+    QHash<QString, QImage> cachedThumbnails() const { return m_thumbnails; }
 
     /**
      * @brief Set the size thumbnails are decoded at.

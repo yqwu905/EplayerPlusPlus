@@ -64,6 +64,8 @@ set(SOURCES
     services/ImageInformation.h
     services/ImageComparer.cpp
     services/ImageComparer.h
+    services/ImageContentMatcher.cpp
+    services/ImageContentMatcher.h
     services/ComparisonImageComposer.cpp
     services/ComparisonImageComposer.h
     services/SftpProtocol.cpp
@@ -145,6 +147,8 @@ set(LIB_SOURCES
     services/ImageInformation.h
     services/ImageComparer.cpp
     services/ImageComparer.h
+    services/ImageContentMatcher.cpp
+    services/ImageContentMatcher.h
     services/ComparisonImageComposer.cpp
     services/ComparisonImageComposer.h
     services/SftpProtocol.cpp

@@ -177,6 +177,18 @@ QString ImageListModel::imagePathAt(int index) const
     return m_imagePaths.at(sourceIndex);
 }
 
+QStringList ImageListModel::imagePaths() const
+{
+    if (!hasActiveFilters())
+        return m_imagePaths;
+
+    QStringList paths;
+    paths.reserve(m_filteredSourceRows.size());
+    for (int sourceRow : m_filteredSourceRows)
+        paths.append(m_imagePaths.at(sourceRow));
+    return paths;
+}
+
 QString ImageListModel::fileNameAt(int index) const
 {
     const int sourceIndex = sourceIndexForRow(index);

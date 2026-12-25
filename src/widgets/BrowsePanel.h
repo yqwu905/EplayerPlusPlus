@@ -23,6 +23,7 @@ class QLineEdit;
 class QListView;
 class QScrollArea;
 class CompareSession;
+class ImageContentMatcher;
 class ImageListModel;
 class ImageLoader;
 class ImageMarkManager;
@@ -32,10 +33,11 @@ class SshService;
  * @brief Image browsing panel with multi-column thumbnail layout.
  *
  * Each folder in the CompareSession is displayed as a vertically scrollable
- * column of thumbnails. Supports three selection modes:
+ * column of thumbnails. Supports four selection modes:
  *   - Click: select single image in its column only (other columns unchanged)
  *   - Ctrl+Click: select image + same-index (order) images in other columns
  *   - Alt+Click: select image + filename-matched images in other columns
+ *   - Shift+Click: select image + closest visual match in each other column
  */
 class QAbstractItemDelegate;
 
@@ -95,7 +97,7 @@ signals:
     /**
      * @brief Emitted when the image selection changes.
      *
-     * An empty image path reserves the position of an unselected duplicate folder.
+     * An empty image path clears an unmatched column or reserves a duplicate folder slot.
      */
     void selectionChanged(const QList<QPair<QString, QString>> &selectedImages);
     void scanStatusChanged(const QString &statusText);
@@ -140,7 +142,8 @@ protected:
 private:
     enum class SelectionNavigationMode {
         Independent,
-        FileNameMatch
+        FileNameMatch,
+        ContentMatch
     };
 
     enum class FilterMatchMode {
@@ -206,8 +209,10 @@ private:
     void clearSelection();
     bool selectFallbackAfterFilteredRemoval(int column, int preferredRow);
     void navigateSelection(int delta);
-    bool navigateFileNameMatchedSelection(int delta);
+    bool navigateMatchedSelection(int delta);
     bool navigateIndependentSelection(int delta);
+    void startContentMatch();
+    void applyContentMatches(const QStringList &matches);
     void setSelectionNavigationMode(SelectionNavigationMode mode, int anchorColumn);
     void resetSelectionNavigationMode();
     void clearColumnSelection(int column);
@@ -264,6 +269,8 @@ private:
 
     CompareSession *m_session = nullptr;
     ImageLoader *m_imageLoader = nullptr;
+    ImageContentMatcher *m_contentMatcher = nullptr;
+    QString m_contentMatchStatus;
     ImageMarkManager *m_markManager = nullptr;
     SshService *m_sshService = nullptr;
     QVBoxLayout *m_rootLayout = nullptr;

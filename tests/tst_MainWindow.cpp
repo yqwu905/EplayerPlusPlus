@@ -686,12 +686,13 @@ void tst_MainWindow::commandBar_imageNameOverlayControlsComparePanel()
 
 void tst_MainWindow::directionKeys_navigateBrowseSelection()
 {
-    QTemporaryDir dir;
-    QVERIFY(dir.isValid());
+    QTemporaryDir dir, target;
+    QVERIFY(dir.isValid() && target.isValid());
 
     QImage image(16, 16, QImage::Format_ARGB32);
     image.fill(Qt::yellow);
     QVERIFY(image.save(dir.filePath("img_00.png")));
+    image.fill(Qt::blue);
     QVERIFY(image.save(dir.filePath("img_01.png")));
 
     MainWindow window;
@@ -718,6 +719,27 @@ void tst_MainWindow::directionKeys_navigateBrowseSelection()
 
     QTest::keyClick(views[0], Qt::Key_Up);
     QTRY_VERIFY_WITH_TIMEOUT(isRowSelected(views[0], 0), 1000);
+
+    // The comparison pane should follow content when the row order is reversed.
+    QVERIFY(image.save(target.filePath("a.png")));
+    image.fill(Qt::yellow);
+    QVERIFY(image.save(target.filePath("b.png")));
+    QVERIFY(session->addFolder(target.path()));
+    views = sortedViews(*browsePanel);
+    QCOMPARE(views.size(), 2);
+    waitForRows(views[1], 2);
+    const auto cells = window.findChild<ComparePanel *>()->findChildren<ZoomableImageWidget *>();
+    QCOMPARE(cells.size(), 2);
+    const auto item = views[0]->visualRect(views[0]->model()->index(0, 0));
+    QTest::mouseClick(views[0]->viewport(), Qt::LeftButton, Qt::ShiftModifier,
+                      browsePanel->thumbnailMetrics().thumbnailImageRect(item).center());
+    QTRY_VERIFY(isRowSelected(views[1], 1));
+    QTRY_VERIFY(cells[1]->hasImage());
+    QCOMPARE(cells[1]->image().pixelColor(0, 0), QColor(Qt::yellow));
+    QTest::keyClick(views[0], Qt::Key_Down);
+    QTRY_VERIFY(isRowSelected(views[1], 0));
+    QTRY_VERIFY(cells[1]->hasImage());
+    QCOMPARE(cells[1]->image().pixelColor(0, 0), QColor(Qt::blue));
 }
 
 void tst_MainWindow::browsePanel_notCollapsibleButHidableByToggle()

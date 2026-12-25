@@ -1140,6 +1140,8 @@ void ComparePanel::setSelectedImages(const QList<QPair<QString, QString>> &selec
 
         const QString newImagePath = it->takeFirst();
         if (newImagePath.isEmpty()) {
+            if (!m_cells[i].imagePath.isEmpty())
+                clearImage(i);
             continue;
         }
         if (newImagePath != m_cells[i].imagePath) {

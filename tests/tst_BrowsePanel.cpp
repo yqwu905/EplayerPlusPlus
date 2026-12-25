@@ -6,12 +6,14 @@
 #include <QAbstractItemDelegate>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QContextMenuEvent>
 #include <QCoreApplication>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListView>
+#include <QMenu>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QPushButton>
@@ -44,6 +46,8 @@ private slots:
     void duplicateFolder_plainClickSelectionsAreIndependent();
     void ctrlClick_alignsSameIndexRowsAcrossColumns();
     void altClick_exactVsFuzzyFileNameMatch();
+    void shiftClick_matchesEachColumnAndRematchesOnNavigation();
+    void contentMenu_respectsFiltersAndManualSelection();
     void markButtons_clickPersistsAndCtrlClickMarksSameRow();
     void narrowColumn_marksStayInsideCardAndCanBeClicked();
     void filters_fileNameAndCategoryLimitVisibleRows();
@@ -92,7 +96,11 @@ QList<QListView *> tst_BrowsePanel::sortedViews(BrowsePanel &panel)
 void tst_BrowsePanel::waitForRows(QListView *view, int rows)
 {
     QVERIFY(view != nullptr);
-    QTRY_COMPARE_WITH_TIMEOUT(view->model()->rowCount(), rows, 8000);
+    auto *model = qobject_cast<ImageListModel *>(view->model());
+    QVERIFY(model);
+    // The last batch can arrive before the final sort changes row numbers.
+    QTRY_VERIFY_WITH_TIMEOUT(!model->isLoading(), 8000);
+    QTRY_COMPARE_WITH_TIMEOUT(model->rowCount(), rows, 8000);
 }
 
 void tst_BrowsePanel::clickRow(QListView *view, int row, Qt::KeyboardModifiers modifiers)
@@ -340,6 +348,135 @@ void tst_BrowsePanel::altClick_exactVsFuzzyFileNameMatch()
 
     clickRow(anchorView, newAnchorRow, Qt::AltModifier);
     QTRY_VERIFY_WITH_TIMEOUT(isRowSelected(fuzzyView, newFuzzyRow), 2000);
+}
+
+void tst_BrowsePanel::shiftClick_matchesEachColumnAndRematchesOnNavigation()
+{
+    QTemporaryDir left, reference, right, unreadable;
+    QVERIFY(left.isValid() && reference.isValid() && right.isValid() && unreadable.isValid());
+    QImage image(32, 24, QImage::Format_RGB32);
+    image.fill(Qt::red);
+    QVERIFY(image.save(reference.filePath("00.png")));
+    image.fill(Qt::blue);
+    QVERIFY(image.save(reference.filePath("01.png")));
+    QVERIFY(image.save(left.filePath("00.png"))); // wrong content despite same name and row
+    QVERIFY(image.save(right.filePath("z.png")));
+    image.fill(Qt::green);
+    for (int i = 1; i < 15; ++i)
+        QVERIFY(image.save(left.filePath(QString("%1.png").arg(i, 2, 10, QChar('0')))));
+    image.fill(qRgb(245, 10, 10));
+    QVERIFY(image.save(left.filePath("15.png")));
+    QVERIFY(image.save(right.filePath("a.png")));
+    QFile bad(unreadable.filePath("00.png"));
+    QVERIFY(bad.open(QIODevice::WriteOnly));
+    bad.write("broken");
+    bad.close();
+
+    CompareSession session;
+    ImageLoader loader;
+    BrowsePanel panel(&session, &loader);
+    panel.setFuzzyFileNameMatchEnabled(true);
+    panel.resize(900, 500);
+    panel.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&panel));
+    for (const auto &folder : {left.path(), reference.path(), right.path(), unreadable.path()})
+        QVERIFY(session.addFolder(folder));
+    const auto views = sortedViews(panel);
+    QCOMPARE(views.size(), 4);
+    waitForRows(views[0], 16);
+    waitForRows(views[1], 2);
+    waitForRows(views[2], 2);
+    waitForRows(views[3], 1);
+    QSignalSpy selection(&panel, &BrowsePanel::selectionChanged);
+    clickRow(views[1], 0, Qt::ShiftModifier);
+    QVERIFY(isRowSelected(views[1], 0));
+    QTRY_VERIFY(isRowSelected(views[0], 15));
+    QVERIFY(isRowSelected(views[2], 0));
+    QVERIFY(!isRowSelected(views[3], 0));
+    QVERIFY(views[0]->visualRect(views[0]->model()->index(15, 0))
+                .intersects(views[0]->viewport()->rect()));
+    const SelectedImages expected = {{left.path(), left.filePath("15.png")},
+                                     {reference.path(), reference.filePath("00.png")},
+                                     {right.path(), right.filePath("a.png")},
+                                     {unreadable.path(), {}}};
+    QCOMPARE(selection.last().first().value<SelectedImages>(), expected);
+
+    panel.navigateNext();
+    QTRY_VERIFY(isRowSelected(views[0], 0));
+    QVERIFY(isRowSelected(views[1], 1));
+    QVERIFY(isRowSelected(views[2], 1));
+    QVERIFY(!isRowSelected(views[0], 15));
+    panel.navigatePrevious();
+    // Reorder during a pending search, then navigate using the moved anchor.
+    QVERIFY(session.swapFolders(0, 1));
+    QTRY_VERIFY(isRowSelected(views[0], 15));
+    QCOMPARE(panel.comparisonColumns().at(0).fileName, QStringLiteral("00.png"));
+    panel.navigateNext();
+    QTRY_VERIFY(isRowSelected(views[0], 0));
+    QVERIFY(isRowSelected(views[1], 1));
+
+    panel.navigatePrevious();
+    session.clear();
+    QVERIFY(panel.comparisonColumns().isEmpty());
+}
+
+void tst_BrowsePanel::contentMenu_respectsFiltersAndManualSelection()
+{
+    QTemporaryDir source, target;
+    QVERIFY(source.isValid() && target.isValid());
+    QImage image(24, 24, QImage::Format_RGB32);
+    image.fill(Qt::red);
+    QVERIFY(image.save(source.filePath("keep.png")));
+    QVERIFY(image.save(target.filePath("hidden.png")));
+    image.fill(Qt::green);
+    QVERIFY(image.save(target.filePath("keep.png")));
+    image.fill(qRgb(225, 20, 20));
+    QVERIFY(image.save(target.filePath("keep2.png")));
+
+    CompareSession session;
+    ImageLoader loader;
+    BrowsePanel panel(&session, &loader);
+    panel.resize(700, 500);
+    panel.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&panel));
+    QVERIFY(session.addFolder(source.path()));
+    QVERIFY(session.addFolder(target.path()));
+    const auto views = sortedViews(panel);
+    QCOMPARE(views.size(), 2);
+    waitForRows(views[0], 1);
+    waitForRows(views[1], 3);
+    auto *filter = panel.findChild<QLineEdit *>("fileNameFilterEdit");
+    QVERIFY(filter);
+    filter->setText("keep");
+    waitForRows(views[1], 2);
+
+    bool triggered = false;
+    QTimer::singleShot(0, &panel, [&triggered] {
+        auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+        if (!menu)
+            return;
+        if (auto *action = menu->findChild<QAction *>("matchImageContentAction")) {
+            triggered = action->isEnabled();
+            action->trigger();
+        }
+        menu->close();
+    });
+    const auto item = views[0]->visualRect(views[0]->model()->index(0, 0));
+    const auto point = panel.thumbnailMetrics().thumbnailImageRect(item).center();
+    auto *viewport = views[0]->viewport();
+    QContextMenuEvent event(QContextMenuEvent::Mouse, point, viewport->mapToGlobal(point));
+    QApplication::sendEvent(viewport, &event);
+    QVERIFY(triggered);
+    QTRY_VERIFY(isRowSelected(views[1], 1));
+    QCOMPARE(panel.comparisonColumns().at(1).fileName, QStringLiteral("keep2.png"));
+
+    // Change selection before the asynchronous completion can be delivered.
+    QTest::mouseClick(viewport, Qt::LeftButton, Qt::ShiftModifier, point);
+    QTest::mouseClick(viewport, Qt::LeftButton, Qt::AltModifier, point);
+    QVERIFY(isRowSelected(views[1], 0));
+    QTest::qWait(100);
+    QVERIFY(isRowSelected(views[1], 0));
+    QVERIFY(!isRowSelected(views[1], 1));
 }
 
 void tst_BrowsePanel::markButtons_clickPersistsAndCtrlClickMarksSameRow()

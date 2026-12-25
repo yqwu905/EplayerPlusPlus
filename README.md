@@ -13,15 +13,22 @@ Cross-platform desktop application for browsing and **visually diffing image fol
 - **SSH image browsing** — Fast scrolling pauses thumbnail requests. After a selection, the app preloads one group in the direction of travel. Up to 10 GiB of unencrypted originals are cached locally by default. Under Settings → Cache, apply a limit of 0 to disable storage. Clear SSH originals separately to delete existing files.
 - **Local video comparison** — switch to the video tab, add folders from the shared sidebar, then select MP4 or M4V thumbnails with the same click, Ctrl+click, and Alt+click gestures as images. Use the top toolbar for playback and live scrubbing, Up or Down to switch clips, or F11 for full-screen comparison. Select a video pane to play that clip alone with the top toolbar’s solo fullscreen command.
 - **Side-by-side browse of any number of folders** — each folder becomes a scrollable column of thumbnails, all aligned for visual comparison. Additional folders scroll horizontally instead of being capped.
-- **Three selection modes** for picking what to compare:
+- **Four selection modes** for picking what to compare
   - **Click** — select a single image in one column.
   - **Ctrl + click** — select the image and the same-index image in every other column.
   - **Alt + click** — select the image and the same-filename image in every other column.
+  - **Shift + click** — select the closest visual match in each other column. You can also right-click a thumbnail and choose **按图片内容匹配其他列**. Use ↑ / ↓ to move through the reference column and match again.
 - **Per-pixel tolerance diff overlay** — for any pair of selected images, replace one with a colorized diff: red where the channel delta exceeds the threshold, blue where it is below, desaturated where they match exactly. The threshold is adjustable from a slider in the toolbar.
 - **Prominent source-name labels** — enable “名称标注” in the toolbar to show each folder or custom comparison name in large red text above its image. The toggle is remembered across launches.
 - **A / B / C / D / E / F marks** persisted **outside** the source folders so read-only or shared folders work, with an automatic journal + snapshot so marks survive crashes.
 - **Folder list persistence** — the folders you added are restored on next launch via `QSettings`.
 - **Fluent 2 styling** — a custom stylesheet applied globally for a consistent look across Windows, macOS, and Linux.
+
+## Match by image content
+
+Use Shift + click to line up images after renaming, reordering, or resizing them. ImageCompare compares brightness patterns, colour and transparency across the whole image. It searches all rows that pass the current filters, including off-screen rows. The first row wins a tie. A column with no readable images stays blank.
+
+The first search reads candidate images in the background, including files in SSH folders. Progress appears at the bottom of the window. Later searches reuse cached image features. Click a thumbnail without modifiers to stop matching and return to independent selection.
 
 ## Open a comparison link
 
