@@ -265,6 +265,7 @@ void MainWindow::setupUi()
     m_browsePanel = new BrowsePanel(m_compareSession, m_imageLoader, m_browseStack);
     m_browsePanel->setImageMarkManager(m_imageMarkManager);
     m_browsePanel->setSshService(m_sshService);
+    m_browsePanel->setImageMatchStrategy(m_settingsManager->imageMatchStrategy());
     m_videoBrowser = new VideoBrowserPanel(m_browseStack);
     m_browseStack->addWidget(m_browsePanel);
     m_browseStack->addWidget(m_videoBrowser);
@@ -1019,8 +1020,10 @@ void MainWindow::showSettingsDialog()
     }
 
     SettingsDialog dialog(m_settingsManager, this, m_imageLoader);
-    dialog.setCurrentTab(SettingsDialog::Tab::Vlm);
-    dialog.exec();
+    if (m_browsePanel->isContentMatching())
+        dialog.setCurrentTab(SettingsDialog::Tab::ContentMatch);
+    if (dialog.exec() == QDialog::Accepted)
+        m_browsePanel->setImageMatchStrategy(m_settingsManager->imageMatchStrategy());
 }
 
 void MainWindow::showAboutDialog()

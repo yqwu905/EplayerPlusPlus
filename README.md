@@ -27,9 +27,16 @@ Cross-platform desktop application for browsing and **visually diffing image fol
 
 ## Match by image content
 
-Use Shift + click to line up images after renaming, reordering, or resizing them. ImageCompare compares brightness patterns, colour and transparency across the whole image. It searches all rows that pass the current filters, including off-screen rows. The first row wins a tie. A column with no readable images stays blank.
+Shift + click a reference image to select the closest visual match in each other column. Use ↑ / ↓ to move through the reference column. Click without modifiers to return to independent selection.
 
-The first search reads candidate images in the background, including files in SSH folders. Progress appears at the bottom of the window. Later searches reuse cached image features. Click a thumbnail without modifiers to stop matching and return to independent selection.
+Choose a strategy in **Settings → Image matching** (设置 → 图片匹配). Saving applies it to the current reference. The status bar shows the active strategy.
+
+- **Colour and structure** (颜色与结构, default) compares colour, transparency and brightness patterns at corresponding positions. Use it for different versions of the same scene.
+- **Colour histogram** (颜色直方图) compares the overall distribution of colour and transparency. It takes fewer operations and can match pictures with similar palettes but different layouts.
+
+Each column searches only rows that pass its filename search and category filters, including off-screen rows. Changing the search repeats matching if the reference remains visible. The first row wins a tie. A column with no readable images stays blank.
+
+The first search reads candidate images in the background and shows progress at the bottom of the window. Both strategies share cached features. When browsing SSH folders, ImageCompare uses these features to predict and prefetch one group of originals in the direction of navigation during pauses.
 
 ## Open a comparison link
 

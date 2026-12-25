@@ -900,15 +900,39 @@ BrowsePanel::BrowsePanel(CompareSession *session, ImageLoader *imageLoader,
     });
     connect(m_contentMatcher, &ImageContentMatcher::finished,
             this, &BrowsePanel::applyContentMatches);
+    connect(m_contentMatcher, &ImageContentMatcher::prefetchReady, this,
+            [this](const QStringList &paths) {
+        if (m_imageLoader)
+            m_imageLoader->prefetchImages(paths);
+    });
 
-    // Coalesces a burst of resize events (a splitter drag) into a single
-    // re-decode once the size has settled, so dragging only rescales the cached
-    // pixmaps live and never floods the decoder.
+    // A warm match generally takes less than a frame. Publish it as a group
+    // so ComparePanel keeps the predicted downloads alive. On a long search
+    // the reference still appears promptly, with empty target cells.
+    m_contentSelectionTimer.setSingleShot(true);
+    m_contentSelectionTimer.setInterval(50);
+    connect(&m_contentSelectionTimer, &QTimer::timeout, this, [this] {
+        emitSelectionChanged();
+    });
+
     m_remotePrefetchTimer.setSingleShot(true);
     m_remotePrefetchTimer.setInterval(200);
     connect(&m_remotePrefetchTimer, &QTimer::timeout, this, [this] {
         if (!m_imageLoader)
             return;
+        if (isContentMatching()) {
+            const auto &anchor = m_columns.at(m_navigationAnchorColumn);
+            if (!anchor.scrollIdle || anchor.scrollIdle->isActive())
+                return;
+            const int row = primarySelectedIndex(anchor.model);
+            const int next = row + m_remoteDirection;
+            if (row < 0 || next < 0 || next >= anchor.model->imageCount())
+                return;
+            const auto path = anchor.model->imagePathAt(next);
+            m_imageLoader->prefetchImages({path});
+            m_contentMatcher->prepareNext(path, remoteMatchImages(path));
+            return;
+        }
         QString nextName;
         const bool matched = m_selectionNavigationMode == SelectionNavigationMode::FileNameMatch
             && m_navigationAnchorColumn >= 0 && m_navigationAnchorColumn < m_columns.size();
@@ -923,9 +947,6 @@ BrowsePanel::BrowsePanel(CompareSession *session, ImageLoader *imageLoader,
         QStringList paths;
         for (int i = 0; i < m_columns.size(); ++i) {
             const auto &col = m_columns[i];
-            if (m_selectionNavigationMode == SelectionNavigationMode::ContentMatch
-                && i != m_navigationAnchorColumn)
-                continue;
             if (!col.scrollIdle || col.scrollIdle->isActive())
                 continue;
             const int row = primarySelectedIndex(col.model);
@@ -938,6 +959,7 @@ BrowsePanel::BrowsePanel(CompareSession *session, ImageLoader *imageLoader,
         m_imageLoader->prefetchImages(paths);
     });
 
+    // Coalesce splitter drags into a single re-decode once the size settles.
     m_decodeReloadTimer = new QTimer(this);
     m_decodeReloadTimer->setSingleShot(true);
     m_decodeReloadTimer->setInterval(150);
@@ -1008,6 +1030,19 @@ void BrowsePanel::setSshService(SshService *sshService)
 void BrowsePanel::setFuzzyFileNameMatchEnabled(bool enabled)
 {
     m_fuzzyFileNameMatch = enabled;
+}
+
+bool BrowsePanel::isContentMatching() const
+{
+    return m_selectionNavigationMode == SelectionNavigationMode::ContentMatch;
+}
+
+void BrowsePanel::setImageMatchStrategy(ImageMatchStrategy strategy)
+{
+    if (m_contentMatcher->strategy() == strategy)
+        return;
+    m_contentMatcher->setStrategy(strategy);
+    startContentMatch();
 }
 
 void BrowsePanel::openComparison(const QList<ComparisonLink::Column> &columns)
@@ -1148,6 +1183,11 @@ void BrowsePanel::setupUi()
 
     connect(m_fileNameFilterEdit, &QLineEdit::textChanged,
             this, [this](const QString &) {
+        if (isContentMatching()) {
+            m_contentMatcher->cancel();
+            m_contentSelectionTimer.stop();
+            m_remotePrefetchTimer.stop();
+        }
         if (m_filterDebounceTimer) {
             m_filterDebounceTimer->start();
         }
@@ -1777,10 +1817,19 @@ void BrowsePanel::onThumbnailActivated(int clickedCol,
         }
         alignColumnsToAnchor(clickedCol, clickedIdx, matchedIndices);
     } else if ((modifiers & Qt::ShiftModifier) && m_columns.size() > 1) {
-        setSelectionNavigationMode(SelectionNavigationMode::ContentMatch, clickedCol);
-        // Search the displayed lists. Future category changes should no longer
-        // project an earlier Ctrl/Alt selection onto the other folders.
+        // A click can beat the search debounce. Resolve the clicked file in
+        // the filtered rows before taking the candidate snapshot.
+        const bool refresh = m_filterDebounceTimer->isActive() || hasActiveCategoryFilterAnchor();
         resetCategoryFilterAnchor();
+        if (refresh) {
+            auto *model = m_columns[clickedCol].model;
+            const auto path = model->imagePathAt(clickedIdx);
+            applyCurrentFilters();
+            clickedIdx = model->indexOfImagePath(path);
+            if (clickedIdx < 0)
+                return;
+        }
+        setSelectionNavigationMode(SelectionNavigationMode::ContentMatch, clickedCol);
         clearSelection();
         for (auto &col : m_columns)
             col.requestedFileName.clear();
@@ -2295,6 +2344,13 @@ void BrowsePanel::applyCurrentFilters()
     }
     m_pendingAnchorFallbackModel.clear();
     m_pendingAnchorFallbackRow = -1;
+    // Keep the current reference by path when refining a scoped search.
+    // Filtering can change its row, or remove it altogether.
+    const int anchorColumn = isContentMatching() && !hasActiveCategoryFilterAnchor()
+        ? m_navigationAnchorColumn : -1;
+    auto *referenceModel = anchorColumn >= 0 ? m_columns.at(anchorColumn).model : nullptr;
+    const QString reference = referenceModel
+        ? referenceModel->imagePathAt(primarySelectedIndex(referenceModel)) : QString();
     resetSelectionNavigationMode();
 
     const QString categoryFilter = currentCategoryFilter();
@@ -2324,6 +2380,20 @@ void BrowsePanel::applyCurrentFilters()
     updateAllColumnProgressLabels();
     updateGlobalScanStatus();
     requestVisibleThumbnailsForAllColumns();
+    if (referenceModel) {
+        setSelectionNavigationMode(SelectionNavigationMode::ContentMatch, anchorColumn);
+        clearSelection();
+        const int row = referenceModel->indexOfImagePath(reference);
+        if (row >= 0) {
+            referenceModel->setSelected(row, true);
+            startContentMatch();
+            m_contentSelectionTimer.start();
+        } else {
+            emitSelectionChanged();
+            resetSelectionNavigationMode();
+        }
+        return;
+    }
     emitSelectionChanged();
 }
 
@@ -2747,7 +2817,10 @@ void BrowsePanel::navigateSelection(int delta)
 
     if (anyChanged) {
         requestVisibleThumbnailsForAllColumns();
-        emitSelectionChanged();
+        if (isContentMatching())
+            m_contentSelectionTimer.start();
+        else
+            emitSelectionChanged();
     }
 }
 
@@ -2814,9 +2887,10 @@ bool BrowsePanel::navigateMatchedSelection(int delta)
 
 void BrowsePanel::startContentMatch()
 {
-    if (m_selectionNavigationMode != SelectionNavigationMode::ContentMatch)
+    if (!isContentMatching() || m_filterDebounceTimer->isActive())
         return;
 
+    m_remotePrefetchTimer.stop();
     const int anchor = m_navigationAnchorColumn;
     if (m_columns.size() < 2 || anchor < 0 || anchor >= m_columns.size()) {
         resetSelectionNavigationMode();
@@ -2841,24 +2915,41 @@ void BrowsePanel::startContentMatch()
     }
 
     QList<QStringList> candidates(m_columns.size());
-    QHash<QString, QImage> remoteThumbnails;
     for (int i = 0; i < m_columns.size(); ++i) {
-        const auto *column = m_columns[i].model;
         if (i != anchor)
-            candidates[i] = column->imagePaths();
+            candidates[i] = m_columns.at(i).model->imagePaths();
+    }
+    const QString reference = model->imagePathAt(row);
+    m_contentMatchStatus = tr("正在按图片内容匹配…");
+    updateGlobalScanStatus();
+    m_contentMatcher->start(reference, candidates,
+                            m_sshService ? m_sshService->backend() : nullptr,
+                            remoteMatchImages(reference));
+}
+
+QHash<QString, QImage> BrowsePanel::remoteMatchImages(const QString &reference) const
+{
+    QHash<QString, QImage> remoteThumbnails;
+    for (const auto &col : m_columns) {
+        const auto *column = col.model;
         // Reuse the model's bounded display cache even when SSH original
         // caching is turned off. Workers never touch a live model or loader.
         if (SshPath::isSshPath(column->folderPath()))
             remoteThumbnails.insert(column->cachedThumbnails());
     }
-    m_contentMatchStatus = tr("正在按图片内容匹配…");
-    updateGlobalScanStatus();
-    m_contentMatcher->start(model->imagePathAt(row), candidates,
-                            m_sshService ? m_sshService->backend() : nullptr, remoteThumbnails);
+    if (m_imageLoader && SshPath::isSshPath(reference) && !remoteThumbnails.contains(reference)) {
+        auto image = m_imageLoader->getCachedThumbnail(reference);
+        if (image.isNull())
+            image = m_imageLoader->getCachedImage(reference);
+        if (!image.isNull())
+            remoteThumbnails.insert(reference, image);
+    }
+    return remoteThumbnails;
 }
 
 void BrowsePanel::applyContentMatches(const QStringList &matches)
 {
+    m_contentSelectionTimer.stop();
     const int anchor = m_navigationAnchorColumn;
     const int row = primarySelectedIndex(m_columns[anchor].model);
     QList<int> matchedIndices(m_columns.size(), -1);
@@ -2877,11 +2968,15 @@ void BrowsePanel::applyContentMatches(const QStringList &matches)
         }
     }
     alignColumnsToAnchor(anchor, row, matchedIndices);
+    const auto name = m_contentMatcher->strategy() == ImageMatchStrategy::ColorHistogram
+        ? tr("颜色直方图") : tr("颜色与结构");
     m_contentMatchStatus = matches.isEmpty()
         ? tr("无法读取基准图，内容匹配失败")
-        : tr("内容匹配完成，已匹配 %1 / %2 列").arg(count).arg(m_columns.size() - 1);
+        : tr("%1匹配完成，已匹配 %2 / %3 列").arg(name).arg(count).arg(m_columns.size() - 1);
     updateGlobalScanStatus();
     emitSelectionChanged();
+    if (!matches.isEmpty())
+        m_remotePrefetchTimer.start();
 }
 
 bool BrowsePanel::navigateIndependentSelection(int delta)
@@ -2919,6 +3014,8 @@ void BrowsePanel::setSelectionNavigationMode(SelectionNavigationMode mode, int a
 {
     if (m_selectionNavigationMode == SelectionNavigationMode::ContentMatch) {
         m_contentMatcher->cancel();
+        m_contentSelectionTimer.stop();
+        m_remotePrefetchTimer.stop();
         m_contentMatchStatus.clear();
         updateGlobalScanStatus();
     }

@@ -10,6 +10,7 @@
 
 const QString SettingsManager::kFolderListKey = QStringLiteral("folders/list");
 const QString SettingsManager::kComparisonThresholdKey = QStringLiteral("comparison/threshold");
+const QString SettingsManager::kImageMatchStrategyKey = QStringLiteral("comparison/content_match_strategy");
 const QString SettingsManager::kResizeToFirstImageKey = QStringLiteral("comparison/resize_to_first_image");
 const QString SettingsManager::kReverseSwapDirectionKey = QStringLiteral("comparison/reverse_swap_direction");
 const QString SettingsManager::kImageNameOverlayKey = QStringLiteral("comparison/show_image_name_overlay");
@@ -34,6 +35,18 @@ SettingsManager::SettingsManager(QObject *parent)
 }
 
 SettingsManager::~SettingsManager() = default;
+
+ImageMatchStrategy SettingsManager::imageMatchStrategy() const
+{
+    return QSettings().value(kImageMatchStrategyKey).toString() == QStringLiteral("histogram")
+        ? ImageMatchStrategy::ColorHistogram : ImageMatchStrategy::ColorAndStructure;
+}
+
+void SettingsManager::setImageMatchStrategy(ImageMatchStrategy strategy)
+{
+    QSettings().setValue(kImageMatchStrategyKey, strategy == ImageMatchStrategy::ColorHistogram
+        ? QStringLiteral("histogram") : QStringLiteral("structure"));
+}
 
 bool SettingsManager::darkAppearance() const
 {

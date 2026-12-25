@@ -13,6 +13,8 @@
 #include <QListView>
 #include <QMenu>
 #include <QPushButton>
+#include <QRadioButton>
+#include <QTabWidget>
 #include <QSignalSpy>
 #include <QSettings>
 #include <QScopeGuard>
@@ -30,6 +32,7 @@
 #include "models/CompareSession.h"
 #include "models/ImageListModel.h"
 #include "widgets/BrowsePanel.h"
+#include "widgets/SettingsDialog.h"
 #include "widgets/ComparePanel.h"
 #include "widgets/VlmAnnotationDialog.h"
 #include "widgets/ZoomableImageWidget.h"
@@ -83,6 +86,7 @@ private slots:
     void comparisonLink_replacesSessionAndKeepsDuplicatePositions();
     void darkAppearance_updatesChromeAndPersists();
     void directionKeys_navigateBrowseSelection();
+    void settings_switchContentStrategyOnFilteredSelection();
     void browsePanel_notCollapsibleButHidableByToggle();
     void filePanelToggles_preserveDraggableWidths();
 
@@ -740,6 +744,70 @@ void tst_MainWindow::directionKeys_navigateBrowseSelection()
     QTRY_VERIFY(isRowSelected(views[1], 0));
     QTRY_VERIFY(cells[1]->hasImage());
     QCOMPARE(cells[1]->image().pixelColor(0, 0), QColor(Qt::blue));
+}
+
+void tst_MainWindow::settings_switchContentStrategyOnFilteredSelection()
+{
+    QTemporaryDir ref, target;
+    QVERIFY(ref.isValid() && target.isValid());
+    QImage image(16, 16, QImage::Format_RGB32);
+    for (int y = 0; y < 16; ++y)
+        for (int x = 0; x < 16; ++x)
+            image.setPixel(x, y, x < 8 ? qRgb(200, 0, 0) : qRgb(0, 0, 200));
+    QVERIFY(image.save(ref.filePath("keep.png")));
+    QVERIFY(image.save(target.filePath("excluded.png")));
+    QVERIFY(image.mirrored(true, false).save(target.filePath("keep0.png")));
+    image.setPixel(0, 0, qRgb(150, 0, 0));
+    QVERIFY(image.save(target.filePath("keep1.png")));
+
+    MainWindow window;
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    auto *session = window.findChild<CompareSession *>();
+    auto *browse = window.findChild<BrowsePanel *>();
+    QVERIFY(session && browse);
+    QVERIFY(session->addFolder(ref.path()));
+    QVERIFY(session->addFolder(target.path()));
+    const auto views = sortedViews(*browse);
+    QCOMPARE(views.size(), 2);
+    waitForRows(views[0], 1);
+    waitForRows(views[1], 3);
+    auto *filter = browse->findChild<QLineEdit *>("fileNameFilterEdit");
+    QVERIFY(filter);
+    filter->setText("keep");
+    // Match immediately, while the normal filename debounce is pending.
+    const auto rect = views[0]->visualRect(views[0]->model()->index(0, 0));
+    QTest::mouseClick(views[0]->viewport(), Qt::LeftButton, Qt::ShiftModifier,
+                      browse->thumbnailMetrics().thumbnailImageRect(rect).center());
+    QTRY_COMPARE(browse->comparisonColumns().at(1).fileName, QStringLiteral("keep1.png"));
+
+    QAction *settings = nullptr;
+    for (auto *action : window.findChildren<QAction *>()) {
+        if (action->text() == QStringLiteral("设置"))
+            settings = action;
+    }
+    QVERIFY(settings);
+    bool saved = false;
+    QTimer::singleShot(0, &window, [&window, &saved] {
+        auto *dialog = window.findChild<SettingsDialog *>();
+        if (!dialog)
+            return;
+        auto *tabs = dialog->findChild<QTabWidget *>("settingsTabWidget");
+        auto *histogram = dialog->findChild<QRadioButton *>("histogramMatchRadio");
+        auto *save = dialog->findChild<QPushButton *>("settingsSaveButton");
+        if (!tabs || tabs->currentIndex() != int(SettingsDialog::Tab::ContentMatch)
+            || !histogram || !save || !save->isEnabled()) {
+            dialog->reject();
+            return;
+        }
+        histogram->click();
+        save->click();
+        saved = true;
+    });
+    settings->trigger();
+    QVERIFY(saved);
+    QTRY_COMPARE(browse->comparisonColumns().at(1).fileName, QStringLiteral("keep0.png"));
+    QCOMPARE(browse->comparisonColumns().at(0).fileName, QStringLiteral("keep.png"));
 }
 
 void tst_MainWindow::browsePanel_notCollapsibleButHidableByToggle()

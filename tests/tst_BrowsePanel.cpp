@@ -63,6 +63,7 @@ private slots:
     void categoryFilter_fuzzyLargeListUsesBoundedIndexAndPreservesTies();
     void selection_preloadsPreviousAndNextThreeImages();
     void sshNavigation_prefetchesOnlyOneGroupInTravelDirection();
+    void sshContentNavigation_prefetchesMatchedGroupWithinSearch();
     void altMatchedNavigation_advancesAnchorAndRematchesOtherFolders();
     void independentNavigation_movesEachSelectedFolderSeparately();
     void folderSwap_reordersColumnsAndKeepsSelections();
@@ -1289,6 +1290,97 @@ void tst_BrowsePanel::sshNavigation_prefetchesOnlyOneGroupInTravelDirection()
     bar->setSliderDown(false);
     QTRY_VERIFY(!loader.getCachedThumbnail(model->imagePathAt(29)).isNull());
     QVERIFY(loader.getCachedThumbnail(model->imagePathAt(15)).isNull());
+}
+
+void tst_BrowsePanel::sshContentNavigation_prefetchesMatchedGroupWithinSearch()
+{
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    QVERIFY(QDir(root.path()).mkdir("ref"));
+    QVERIFY(QDir(root.path()).mkdir("target"));
+    QImage image(24, 24, QImage::Format_RGB32);
+    image.fill(Qt::red);
+    QVERIFY(image.save(root.filePath("ref/ref0.png")));
+    image.fill(Qt::blue);
+    QVERIFY(image.save(root.filePath("ref/ref1.png")));
+    QVERIFY(image.save(root.filePath("target/hidden.png")));
+    image.fill(qRgb(250, 0, 0));
+    QVERIFY(image.save(root.filePath("target/keep1.png")));
+    image.fill(qRgb(0, 0, 250));
+    QVERIFY(image.save(root.filePath("target/keep0.png")));
+
+    SettingsManager settings;
+    SshService service(&settings);
+    service.backend()->setTransportFactory([path = root.path()](const auto &, const auto &, auto *) {
+        SshBackend::CustomTransport transport;
+        transport.device = std::make_unique<MockSftpDevice>(path);
+        return transport;
+    });
+    SshServerConfig server;
+    server.id = QStringLiteral("content-navigation");
+    server.host = QStringLiteral("mock.invalid");
+    server.username = QStringLiteral("testuser");
+    service.backend()->upsertServer(server);
+    service.backend()->originalCache().setLimit(0);
+    CompareSession session;
+    ImageLoader loader;
+    loader.setSshService(&service);
+    BrowsePanel panel(&session, &loader);
+    panel.setSshService(&service);
+    panel.resize(700, 510);
+    panel.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&panel));
+    QVERIFY(session.addFolder(SshPath::make(server.id, "~/ref")));
+    QVERIFY(session.addFolder(SshPath::make(server.id, "~/target")));
+    const auto views = sortedViews(panel);
+    QCOMPARE(views.size(), 2);
+    waitForRows(views[0], 2);
+    waitForRows(views[1], 3);
+    auto *refModel = qobject_cast<ImageListModel *>(views[0]->model());
+    auto *targetModel = qobject_cast<ImageListModel *>(views[1]->model());
+    auto *menu = panel.findChild<QMenu *>("searchColumnMenu");
+    QVERIFY(refModel && targetModel && menu);
+    const auto hidden = targetModel->imagePathAt(0);
+    menu->actions().last()->trigger(); // Search the target column only.
+    auto *filter = panel.findChild<QLineEdit *>("fileNameFilterEdit");
+    QVERIFY(filter);
+    filter->setText("keep");
+    waitForRows(views[1], 2);
+    QCOMPARE(refModel->imageCount(), 2);
+    const auto next = refModel->imagePathAt(1);
+    const auto match = targetModel->imagePathAt(0);
+    QTRY_VERIFY(!loader.getCachedThumbnail(next).isNull());
+    clickRow(views[0], 0, Qt::ShiftModifier);
+    QTRY_VERIFY(isRowSelected(views[1], 1));
+    QTRY_VERIFY(!loader.getCachedImage(next).isNull());
+    QTRY_VERIFY(!loader.getCachedImage(match).isNull());
+    QVERIFY(loader.getCachedImage(hidden).isNull());
+    QVERIFY(isRowSelected(views[0], 0));
+    QVERIFY(isRowSelected(views[1], 1));
+
+    QSignalSpy selection(&panel, &BrowsePanel::selectionChanged);
+    panel.navigateNext();
+    QTRY_VERIFY(isRowSelected(views[1], 0));
+    QCOMPARE(selection.size(), 1);
+    QCOMPARE(selection.last().first().value<SelectedImages>().last().second, match);
+    panel.navigatePrevious();
+    QTRY_VERIFY(isRowSelected(views[1], 1));
+    panel.navigateNext();
+    QTRY_VERIFY(isRowSelected(views[1], 0));
+
+    // Refine the search without selecting the reference again. An earlier
+    // prediction must not survive a change in candidate membership.
+    filter->clear();
+    waitForRows(views[1], 3);
+    QTRY_COMPARE(panel.comparisonColumns().at(1).fileName, QStringLiteral("hidden.png"));
+    panel.setImageMatchStrategy(ImageMatchStrategy::ColorHistogram);
+    filter->setText("keep");
+    waitForRows(views[1], 2);
+    QTRY_COMPARE(panel.comparisonColumns().at(1).fileName, QStringLiteral("keep0.png"));
+    filter->setText("missing");
+    waitForRows(views[1], 0);
+    QTRY_VERIFY(selection.last().first().value<SelectedImages>().last().second.isEmpty());
+    QVERIFY(isRowSelected(views[0], 1));
 }
 
 void tst_BrowsePanel::altMatchedNavigation_advancesAnchorAndRematchesOtherFolders()

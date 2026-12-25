@@ -4,6 +4,7 @@
 #include <QFile>
 #include <QStandardPaths>
 #include <QPushButton>
+#include <QRadioButton>
 #include <QSettings>
 #include <QTabWidget>
 
@@ -19,6 +20,7 @@ private slots:
     void init();
     void containsVlmSettingsTab();
     void savePersistsVlmProviders();
+    void matchStrategyIndependentOfVlm();
     void clearsOnlyApplicationThumbnailFiles();
 };
 
@@ -46,13 +48,14 @@ void tst_SettingsDialog::containsVlmSettingsTab()
     QVERIFY(save != nullptr);
 
 #if defined(Q_OS_WIN) || defined(Q_OS_LINUX)
-    QCOMPARE(tabs->count(), 2);
-    QCOMPARE(tabs->tabText(1), QStringLiteral("对比链接"));
+    QCOMPARE(tabs->count(), 3);
+    QCOMPARE(tabs->tabText(2), QStringLiteral("对比链接"));
     QVERIFY(dialog.findChild<QPushButton *>(QStringLiteral("registerComparisonLinksButton")));
 #else
-    QCOMPARE(tabs->count(), 1);
+    QCOMPARE(tabs->count(), 2);
 #endif
     QCOMPARE(tabs->tabText(0), QStringLiteral("VLM"));
+    QCOMPARE(tabs->tabText(1), QStringLiteral("图片匹配"));
     QCOMPARE(baseUrl->text(), QStringLiteral("https://api.openai.com/v1"));
     QVERIFY(!save->isEnabled());
 
@@ -89,6 +92,33 @@ void tst_SettingsDialog::savePersistsVlmProviders()
     QCOMPARE(providers.first().baseUrl, QStringLiteral("https://a.test/v1"));
     QCOMPARE(providers.first().model, QStringLiteral("model-a"));
     QCOMPARE(providers.first().apiKey, QStringLiteral("key-a"));
+}
+
+void tst_SettingsDialog::matchStrategyIndependentOfVlm()
+{
+    SettingsManager settings;
+    QCOMPARE(settings.imageMatchStrategy(), ImageMatchStrategy::ColorAndStructure);
+    SettingsDialog dialog(&settings);
+    dialog.setCurrentTab(SettingsDialog::Tab::ContentMatch);
+    auto *structure = dialog.findChild<QRadioButton *>("structureMatchRadio");
+    auto *histogram = dialog.findChild<QRadioButton *>("histogramMatchRadio");
+    auto *save = dialog.findChild<QPushButton *>("settingsSaveButton");
+    QVERIFY(structure && histogram && save);
+    QVERIFY(structure->isChecked());
+    histogram->click();
+    QVERIFY(save->isEnabled());
+    save->click();
+    QCOMPARE(dialog.result(), int(QDialog::Accepted));
+    QCOMPARE(SettingsManager().imageMatchStrategy(), ImageMatchStrategy::ColorHistogram);
+
+    SettingsDialog reopened(&settings);
+    reopened.setCurrentTab(SettingsDialog::Tab::ContentMatch);
+    QVERIFY(reopened.findChild<QRadioButton *>("histogramMatchRadio")->isChecked());
+    reopened.findChild<QRadioButton *>("structureMatchRadio")->click();
+    reopened.reject();
+    QCOMPARE(settings.imageMatchStrategy(), ImageMatchStrategy::ColorHistogram);
+    QSettings().setValue("comparison/content_match_strategy", "unknown");
+    QCOMPARE(settings.imageMatchStrategy(), ImageMatchStrategy::ColorAndStructure);
 }
 
 void tst_SettingsDialog::clearsOnlyApplicationThumbnailFiles()

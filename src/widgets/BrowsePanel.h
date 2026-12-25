@@ -13,6 +13,7 @@
 
 #include "services/VlmAnnotationService.h"
 #include "utils/ComparisonLink.h"
+#include "utils/ImageMatchStrategy.h"
 
 class QAction;
 class QHBoxLayout;
@@ -64,6 +65,8 @@ public:
      * matching behaviour without the panel owning the widget.
      */
     void setFuzzyFileNameMatchEnabled(bool enabled);
+    void setImageMatchStrategy(ImageMatchStrategy strategy);
+    bool isContentMatching() const;
 
     /**
      * @brief Live thumbnail geometry, derived from the current browse-column width.
@@ -215,6 +218,7 @@ private:
     bool navigateMatchedSelection(int delta);
     bool navigateIndependentSelection(int delta);
     void startContentMatch();
+    QHash<QString, QImage> remoteMatchImages(const QString &reference) const;
     void applyContentMatches(const QStringList &matches);
     void setSelectionNavigationMode(SelectionNavigationMode mode, int anchorColumn);
     void resetSelectionNavigationMode();
@@ -293,6 +297,7 @@ private:
     // skips a redundant cancel/re-filter. See cancelStaleThumbnailRequests.
     QSet<QString> m_lastCancelKeepSet;
     QTimer m_remotePrefetchTimer;
+    QTimer m_contentSelectionTimer;
     int m_remoteDirection = 1;
     QTimer *m_interleavedLoadTimer = nullptr;
     // Live thumbnail geometry shared (by pointer) with every delegate and list view.

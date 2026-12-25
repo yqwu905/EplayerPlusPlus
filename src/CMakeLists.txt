@@ -46,6 +46,7 @@ set(SOURCES
     utils/FileUtils.h
     utils/ImageUtils.cpp
     utils/ImageUtils.h
+    utils/ImageMatchStrategy.h
     utils/SshTypes.cpp
     utils/SshTypes.h
     utils/SshConfigParser.cpp
@@ -129,6 +130,7 @@ set(LIB_SOURCES
     utils/FileUtils.h
     utils/ImageUtils.cpp
     utils/ImageUtils.h
+    utils/ImageMatchStrategy.h
     utils/SshTypes.cpp
     utils/SshTypes.h
     utils/SshConfigParser.cpp

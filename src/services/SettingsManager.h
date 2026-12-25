@@ -5,6 +5,7 @@
 #include <QStringList>
 #include <QList>
 
+#include "utils/ImageMatchStrategy.h"
 #include "utils/SshTypes.h"
 
 /**
@@ -69,6 +70,9 @@ public:
      * @param threshold Threshold value (0-255).
      */
     void setComparisonThreshold(int threshold);
+
+    ImageMatchStrategy imageMatchStrategy() const;
+    void setImageMatchStrategy(ImageMatchStrategy strategy);
 
     /**
      * @brief Whether compare images should be resized to the largest image size.
@@ -183,6 +187,7 @@ public:
 private:
     static const QString kFolderListKey;
     static const QString kComparisonThresholdKey;
+    static const QString kImageMatchStrategyKey;
     static const QString kResizeToFirstImageKey;
     static const QString kReverseSwapDirectionKey;
     static const QString kImageNameOverlayKey;

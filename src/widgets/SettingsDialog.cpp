@@ -2,6 +2,7 @@
 #include "VlmProviderSettingsDialog.h"
 #include "services/ComparisonLinkHandler.h"
 #include "services/ImageLoader.h"
+#include "services/SettingsManager.h"
 
 #include "services/SshService.h"
 #include <QSettings>
@@ -12,12 +13,14 @@
 #include <QLabel>
 #include <QLocale>
 #include <QPushButton>
+#include <QRadioButton>
 #include <QTabWidget>
 #include <QVBoxLayout>
 
 SettingsDialog::SettingsDialog(SettingsManager *settingsManager,
                                QWidget *parent, ImageLoader *imageLoader)
     : QDialog(parent)
+    , m_settingsManager(settingsManager)
 {
     setObjectName(QStringLiteral("settingsDialog"));
     setWindowTitle(tr("设置"));
@@ -33,6 +36,35 @@ SettingsDialog::SettingsDialog(SettingsManager *settingsManager,
     m_vlmPage = new VlmProviderSettingsDialog(settingsManager, m_tabWidget, true);
     m_vlmPage->setObjectName(QStringLiteral("settingsVlmPage"));
     m_tabWidget->addTab(m_vlmPage, tr("VLM"));
+
+    auto *matchPage = new QWidget(m_tabWidget);
+    auto *matchLayout = new QVBoxLayout(matchPage);
+    matchLayout->setContentsMargins(20, 20, 20, 20);
+    matchLayout->setSpacing(8);
+    auto addHint = [matchLayout, matchPage](const QString &text) {
+        auto *hint = new QLabel(text, matchPage);
+        hint->setWordWrap(true);
+        matchLayout->addWidget(hint);
+    };
+    addHint(tr("Shift + 单击缩略图，在其他列的搜索和筛选结果中各选出最相似的一张。"
+               "按 ↑ / ↓ 切换基准图。"));
+    matchLayout->addSpacing(12);
+    auto *structure = new QRadioButton(tr("颜色与结构（默认）"), matchPage);
+    structure->setObjectName(QStringLiteral("structureMatchRadio"));
+    matchLayout->addWidget(structure);
+    addHint(tr("比较对应位置的颜色、透明度和明暗结构，适合同一画面的不同版本。"));
+    matchLayout->addSpacing(12);
+    m_histogram = new QRadioButton(tr("颜色直方图"), matchPage);
+    m_histogram->setObjectName(QStringLiteral("histogramMatchRadio"));
+    matchLayout->addWidget(m_histogram);
+    addHint(tr("比较整张图的颜色和透明度分布，忽略位置。构图不同、配色相近的图片可能匹配到一起。"));
+    matchLayout->addStretch();
+    addHint(tr("保存后，正在进行的内容匹配会用新策略重新选图。"));
+    if (settingsManager && settingsManager->imageMatchStrategy() == ImageMatchStrategy::ColorHistogram)
+        m_histogram->setChecked(true);
+    else
+        structure->setChecked(true);
+    m_tabWidget->addTab(matchPage, tr("图片匹配"));
     if (imageLoader) {
         auto *cachePage = new QWidget(m_tabWidget);
         auto *cacheLayout = new QVBoxLayout(cachePage);
@@ -142,7 +174,6 @@ SettingsDialog::SettingsDialog(SettingsManager *settingsManager,
     m_saveButton->setObjectName(QStringLiteral("settingsSaveButton"));
     m_cancelButton = new QPushButton(tr("取消"), this);
     m_cancelButton->setObjectName(QStringLiteral("settingsCancelButton"));
-    m_saveButton->setEnabled(m_vlmPage ? m_vlmPage->settingsValid() : true);
     buttons->addWidget(m_saveButton);
     buttons->addWidget(m_cancelButton);
     root->addLayout(buttons);
@@ -151,10 +182,15 @@ SettingsDialog::SettingsDialog(SettingsManager *settingsManager,
             this, &SettingsDialog::saveAndAccept);
     connect(m_cancelButton, &QPushButton::clicked,
             this, &QDialog::reject);
-    if (m_vlmPage) {
-        connect(m_vlmPage, &VlmProviderSettingsDialog::settingsValidityChanged,
-                m_saveButton, &QPushButton::setEnabled);
-    }
+    // A new installation has an incomplete default VLM provider. Matching
+    // settings can be saved independently without persisting that provider.
+    auto updateSaveButton = [this, matchPage] {
+        m_saveButton->setEnabled(m_tabWidget->currentWidget() == matchPage
+                                 || m_vlmPage->settingsValid());
+    };
+    connect(m_tabWidget, &QTabWidget::currentChanged, this, updateSaveButton);
+    connect(m_vlmPage, &VlmProviderSettingsDialog::settingsValidityChanged, this, updateSaveButton);
+    updateSaveButton();
 }
 
 SettingsDialog::~SettingsDialog() = default;
@@ -169,8 +205,11 @@ void SettingsDialog::setCurrentTab(Tab tab)
 
 void SettingsDialog::saveAndAccept()
 {
-    if (m_vlmPage && !m_vlmPage->saveSettings()) {
+    if (m_vlmPage->settingsValid() && !m_vlmPage->saveSettings()) {
         return;
     }
+    if (m_settingsManager)
+        m_settingsManager->setImageMatchStrategy(m_histogram->isChecked()
+            ? ImageMatchStrategy::ColorHistogram : ImageMatchStrategy::ColorAndStructure);
     accept();
 }
