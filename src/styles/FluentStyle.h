@@ -118,6 +118,7 @@ enum class Icon
 {
     FolderAdd,
     Image,
+    Search,
     Refresh,
     Clear,
     ArrowUp,

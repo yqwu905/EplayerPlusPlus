@@ -7,6 +7,7 @@
 #include "services/ImageLoader.h"
 #include "services/ImageMarkManager.h"
 #include "services/SshService.h"
+#include "styles/FluentStyle.h"
 #include "utils/SshTypes.h"
 
 #include <QAbstractItemView>
@@ -24,6 +25,7 @@
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QIODevice>
+#include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListView>
@@ -42,6 +44,7 @@
 #include <QStyle>
 #include <QStyleOption>
 #include <QTimer>
+#include <QToolButton>
 #include <QVBoxLayout>
 
 #include <algorithm>
@@ -74,7 +77,7 @@ constexpr int kMaxImageWidth = 460;
 constexpr int kDecodeBucketStep = 64;
 constexpr int kMinDecodeBucket = 128;
 constexpr int kMaxDecodeBucket = 320;
-constexpr int kFilterEditMinWidth = 120;
+constexpr int kFilterEditMinWidth = 140;
 constexpr int kFilterTextPadding = 8;
 constexpr int kFilterRowSpacing = 8;
 constexpr int kPrefetchMinimumRows = 32;
@@ -270,6 +273,96 @@ void paintMarkButtons(QPainter *painter,
     }
 }
 
+// Allow several columns to be toggled in one visit to the menu. Enter and
+// Escape retain their usual QMenu behaviour.
+class SearchColumnMenu final : public QMenu
+{
+public:
+    using QMenu::QMenu;
+
+protected:
+    void mousePressEvent(QMouseEvent *event) override
+    {
+        QAction *action = actionAt(event->pos());
+        if (event->button() == Qt::LeftButton && isColumn(action)) {
+            setActiveAction(action);
+            return;
+        }
+        QMenu::mousePressEvent(event);
+    }
+
+    void mouseReleaseEvent(QMouseEvent *event) override
+    {
+        QAction *action = actionAt(event->pos());
+        if (event->button() == Qt::LeftButton && isColumn(action)) {
+            action->toggle();
+            return;
+        }
+        QMenu::mouseReleaseEvent(event);
+    }
+
+    void keyPressEvent(QKeyEvent *event) override
+    {
+        if (event->key() == Qt::Key_Space && isColumn(activeAction())) {
+            activeAction()->toggle();
+            return;
+        }
+        QMenu::keyPressEvent(event);
+    }
+
+private:
+    bool isColumn(QAction *action) const
+    {
+        return action && action->isCheckable() && action != actions().first();
+    }
+};
+
+int filterHeight(const QWidget *widget)
+{
+    return qMax(32, widget->fontMetrics().height() + 12);
+}
+
+void setFilterActive(QWidget *widget, bool active)
+{
+    if (widget->property("filterActive").toBool() == active)
+        return;
+    widget->setProperty("filterActive", active);
+    widget->style()->unpolish(widget);
+    widget->style()->polish(widget);
+    widget->update();
+}
+
+// Use the current palette on both dropdowns, even on builds without Qt SVG.
+void paintFilterChevron(QWidget *widget)
+{
+    QPainter painter(widget);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setPen(QPen(widget->palette().buttonText(), 1.5, Qt::SolidLine,
+                        Qt::RoundCap, Qt::RoundJoin));
+    painter.translate(widget->width() - 15, widget->height() / 2.0);
+    painter.drawPolyline(QPolygonF{{-4, -2}, {0, 2}, {4, -2}});
+}
+
+class SearchScopeButton final : public QToolButton
+{
+public:
+    using QToolButton::QToolButton;
+
+    QSize sizeHint() const override
+    {
+        const QFontMetrics fm = fontMetrics();
+        const int width = qMax(fm.horizontalAdvance(text()), fm.horizontalAdvance(tr("已选 9 列")));
+        return QSize(width + 38, filterHeight(this));
+    }
+
+protected:
+    void paintEvent(QPaintEvent *event) override
+    {
+        QToolButton::paintEvent(event);
+        paintFilterChevron(this);
+    }
+};
+
 class CategoryFilterComboBox final : public QComboBox
 {
 public:
@@ -289,10 +382,18 @@ public:
             textWidth = qMax(textWidth, fm.horizontalAdvance(itemText(i)));
         }
         hint.rwidth() += qMax(0, textWidth + kFilterTextPadding - editField.width());
+        hint.setHeight(filterHeight(this));
         return hint;
     }
 
     QSize minimumSizeHint() const override { return sizeHint(); }
+
+protected:
+    void paintEvent(QPaintEvent *event) override
+    {
+        QComboBox::paintEvent(event);
+        paintFilterChevron(this);
+    }
 };
 
 class FileNameFilterEdit final : public QLineEdit
@@ -309,7 +410,10 @@ public:
         const QRect contents = style()->subElementRect(QStyle::SE_LineEditContents, &option, this);
         const int chromeWidth = hint.width() - contents.width();
         const int placeholderWidth = fontMetrics().horizontalAdvance(placeholderText());
-        hint.setWidth(qMax(kFilterEditMinWidth, placeholderWidth + chromeWidth + kFilterTextPadding));
+        const int iconWidth = style()->pixelMetric(QStyle::PM_SmallIconSize, nullptr, this);
+        hint.setWidth(qMax(kFilterEditMinWidth, placeholderWidth + chromeWidth
+                           + iconWidth + 2 * kFilterTextPadding));
+        hint.setHeight(filterHeight(this));
         return hint;
     }
 
@@ -913,6 +1017,7 @@ void BrowsePanel::openComparison(const QList<ComparisonLink::Column> &columns)
     const QSignalBlocker blockCategory(m_categoryFilterCombo);
     m_fileNameFilterEdit->clear();
     m_categoryFilterCombo->setCurrentIndex(0);
+    setFilterActive(m_categoryFilterCombo, false);
     m_columnsScrollArea->horizontalScrollBar()->setValue(0);
     for (const auto &column : columns) {
         // folderAdded creates the column synchronously. Keep its request with
@@ -993,12 +1098,45 @@ void BrowsePanel::setupUi()
 
     m_fileNameFilterEdit = new FileNameFilterEdit(this);
     m_fileNameFilterEdit->setObjectName(QStringLiteral("fileNameFilterEdit"));
-    m_fileNameFilterEdit->setPlaceholderText(tr("过滤文件名"));
+    m_fileNameFilterEdit->setPlaceholderText(tr("搜索文件名"));
+    m_fileNameFilterEdit->setAccessibleName(tr("搜索文件名"));
     m_fileNameFilterEdit->setClearButtonEnabled(true);
+    auto *search = m_fileNameFilterEdit->addAction(FluentStyle::icon(FluentStyle::Icon::Search),
+                                                   QLineEdit::LeadingPosition);
+    connect(search, &QAction::triggered, this, [this] {
+        m_fileNameFilterEdit->setFocus();
+        m_fileNameFilterEdit->selectAll();
+    });
     optionsRow->addWidget(m_fileNameFilterEdit);
+
+    m_searchScopeButton = new SearchScopeButton(this);
+    m_searchScopeButton->setObjectName(QStringLiteral("searchScopeButton"));
+    m_searchScopeButton->setAccessibleName(tr("文件名搜索范围"));
+    m_searchScopeButton->setPopupMode(QToolButton::InstantPopup);
+    m_searchScopeButton->setCursor(Qt::PointingHandCursor);
+    auto *scopeMenu = new SearchColumnMenu(m_searchScopeButton);
+    scopeMenu->setObjectName(QStringLiteral("searchColumnMenu"));
+    scopeMenu->setToolTipsVisible(true);
+    m_searchScopeButton->setMenu(scopeMenu);
+    m_allColumnsAction = scopeMenu->addAction(tr("全部列"));
+    m_allColumnsAction->setCheckable(true);
+    scopeMenu->addSeparator();
+    connect(m_allColumnsAction, &QAction::triggered, this, [this] {
+        for (const auto &col : m_columns) {
+            const QSignalBlocker blocker(col.searchAction);
+            col.searchAction->setChecked(false);
+        }
+        onSearchScopeChanged();
+    });
+    updateSearchScope();
+    optionsRow->addWidget(m_searchScopeButton);
 
     m_categoryFilterCombo = new CategoryFilterComboBox(this);
     m_categoryFilterCombo->setObjectName(QStringLiteral("categoryFilterComboBox"));
+    m_categoryFilterCombo->setAccessibleName(tr("按分类筛选"));
+    m_categoryFilterCombo->setToolTip(tr("按分类筛选所有列"));
+    m_categoryFilterCombo->setCursor(Qt::PointingHandCursor);
+    m_categoryFilterCombo->setView(new QListView(m_categoryFilterCombo));
     m_categoryFilterCombo->addItem(tr("全部分类"), QString());
     m_categoryFilterCombo->addItem(tr("未分类"), kUnmarkedCategoryFilter);
     const QStringList categories = ImageMarkManager::categories();
@@ -1015,12 +1153,13 @@ void BrowsePanel::setupUi()
         }
     });
     connect(m_categoryFilterCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
-            this, [this](int /*index*/) {
+            this, [this](int index) {
+        setFilterActive(m_categoryFilterCombo, index > 0);
         applyCurrentFilters();
     });
 
     m_scanStatusLabel = new ElidingLabel(this);
-    m_scanStatusLabel->setText(tr("Idle"));
+    m_scanStatusLabel->setText(tr("等待添加文件夹"));
     m_scanStatusLabel->setStyleSheet(
         "QLabel { color: palette(button-text); padding-left: 2px; font-size: 11px; background: transparent; border: none; }");
 
@@ -1060,14 +1199,6 @@ void BrowsePanel::setupUi()
         "QWidget#compareColumnHeader { background-color: palette(base); border: none; border-bottom: 1px solid palette(mid); }"
         "QLabel#compareColumnHeaderLabel { color: palette(window-text); background: transparent; border: none; }"
         "QLabel#compareColumnProgressLabel { color: palette(button-text); font-size: 11px; background: transparent; border: none; }"
-        "QLineEdit#fileNameFilterEdit { background: palette(base); border: 1px solid palette(mid); border-radius: 5px; padding: 4px 8px; color: palette(window-text); }"
-        "QLineEdit#fileNameFilterEdit:focus { border-color: #0078D4; }"
-        "QComboBox#categoryFilterComboBox { background: palette(base); border: 1px solid palette(mid); border-radius: 5px; padding: 4px 8px; color: palette(window-text); }"
-        "QComboBox#categoryFilterComboBox:hover { border-color: palette(dark); }"
-        "QComboBox#categoryFilterComboBox:focus { border-color: #0078D4; }"
-        "QComboBox#categoryFilterComboBox::drop-down { subcontrol-origin: padding; subcontrol-position: center right; width: 22px; border: none; background: transparent; }"
-        "QComboBox#categoryFilterComboBox::down-arrow { image: url(:/icons/chevron_down.svg); width: 12px; height: 12px; }"
-        "QComboBox#categoryFilterComboBox QAbstractItemView { background: palette(base); border: 1px solid palette(mid); border-radius: 5px; padding: 2px; outline: none; selection-background-color: palette(midlight); selection-color: palette(link); }"
         "QListView#compareColumnListView { background-color: palette(base); border: none; outline: none; }");
 
     m_columnsScrollArea->viewport()->installEventFilter(this);
@@ -1083,16 +1214,17 @@ void BrowsePanel::onFolderAdded(const QString &folderPath, int index)
     col.model->setImageLoader(m_imageLoader);
     col.model->setImageMarkManager(m_markManager);
     col.model->setSshService(m_sshService);
-    if (m_fileNameFilterEdit) {
-        col.model->setFileNameFilter(m_fileNameFilterEdit->text());
-    }
-    if (m_categoryFilterCombo) {
-        col.model->setCategoryFilter(currentCategoryFilter());
-    }
 
     col.columnWidget = new QWidget(this);
     col.columnWidget->setObjectName(QStringLiteral("compareColumnWidget"));
     col.columnWidget->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+
+    // The action travels with the column, including duplicate folder paths.
+    col.searchAction = new QAction(col.columnWidget);
+    col.searchAction->setCheckable(true);
+    connect(col.searchAction, &QAction::toggled, this, &BrowsePanel::onSearchScopeChanged);
+    m_searchScopeButton->menu()->addAction(col.searchAction);
+    col.model->setFilters(fileNameFilterFor(col), currentCategoryFilter());
 
     col.containerLayout = new QVBoxLayout(col.columnWidget);
     col.containerLayout->setContentsMargins(0, 0, 0, 0);
@@ -1123,6 +1255,8 @@ void BrowsePanel::onFolderAdded(const QString &folderPath, int index)
     const QString headerToolTip = SshPath::isSshPath(folderPath)
         ? SshPath::displayLocation(folderPath, sshServerName)
         : displayName;
+    col.searchAction->setToolTip(SshPath::isSshPath(folderPath) ? headerToolTip : folderPath);
+    col.searchAction->setData(displayName.isEmpty() ? folderPath : displayName);
     auto *headerLabel = new ElidingLabel(headerWidget);
     headerLabel->setObjectName(QStringLiteral("compareColumnHeaderLabel"));
     QFont headerFont = headerLabel->font();
@@ -1423,6 +1557,7 @@ void BrowsePanel::onFolderAdded(const QString &folderPath, int index)
     });
 
     col.model->setFolder(folderPath);
+    updateSearchScope();
     // A new column narrows every column → rescale all thumbnails to the new width.
     recomputeThumbnailMetrics();
     startInterleavedLoading();
@@ -1484,6 +1619,9 @@ void BrowsePanel::onFolderRemoved(const QString &folderPath, int index)
     delete col.model;
 
     m_columns.removeAt(index);
+    const bool wasSearchingAll = m_allColumnsAction->isChecked();
+    updateSearchScope();
+    const bool revertedToAll = !wasSearchingAll && m_allColumnsAction->isChecked();
 
     if (m_columns.isEmpty()) {
         stopInterleavedLoading();
@@ -1507,7 +1645,7 @@ void BrowsePanel::onFolderRemoved(const QString &folderPath, int index)
     // Removing a column widens the survivors → rescale their thumbnails.
     recomputeThumbnailMetrics();
     startInterleavedLoading();
-    if (!m_columns.isEmpty() && !currentCategoryFilter().isEmpty()) {
+    if (!m_columns.isEmpty() && (revertedToAll || !currentCategoryFilter().isEmpty())) {
         applyCurrentFilters();
         return;
     }
@@ -1541,6 +1679,7 @@ void BrowsePanel::onFoldersSwapped(int firstIndex, int secondIndex)
         m_categoryFilterAnchorColumn = firstIndex;
     }
     rebuildColumnLayout();
+    updateSearchScope();
     if (hasActiveCategoryFilterAnchor()) {
         applyCurrentFilters();
         return;
@@ -1603,10 +1742,17 @@ void BrowsePanel::onThumbnailActivated(int clickedCol,
         setSelectionNavigationMode(SelectionNavigationMode::Independent, clickedCol);
         clearSelection();
         QList<int> matchedIndices(m_columns.size(), -1);
+        // In a category-linked comparison the same source row can have
+        // different visible indices after searching only some columns.
+        const int sourceRow = hasActiveCategoryFilterAnchor()
+            ? m_columns[clickedCol].model->sourceRowForRow(clickedIdx) : -1;
         for (int c = 0; c < m_columns.size(); ++c) {
-            if (clickedIdx < m_columns[c].model->imageCount()) {
-                matchedIndices[c] = clickedIdx;
-                m_columns[c].model->setSelected(clickedIdx, true);
+            auto *model = m_columns[c].model;
+            const int row = sourceRow < 0 ? clickedIdx
+                : model->indexOfImagePath(model->imagePathAtSourceRow(sourceRow));
+            if (row >= 0 && row < model->imageCount()) {
+                matchedIndices[c] = row;
+                model->setSelected(row, true);
             }
         }
         alignColumnsToAnchor(clickedCol, clickedIdx, matchedIndices);
@@ -1781,12 +1927,7 @@ void BrowsePanel::clearAllColumns()
         delete col.model;
     }
     m_columns.clear();
-    if (m_scanStatusLabel) {
-        m_scanStatusLabel->setText(tr("Idle"));
-        m_scanStatusLabel->setToolTip(tr("Idle"));
-    }
-    emit scanStatusChanged(tr("Idle"));
-    recomputeThumbnailMetrics();
+    updateSearchScope();
 }
 
 void BrowsePanel::recomputeThumbnailMetrics()
@@ -1881,6 +2022,7 @@ void BrowsePanel::rebuildColumnLayout()
 
     for (int i = 0; i < m_columns.size(); ++i) {
         updateColumnVisuals(i);
+        m_searchScopeButton->menu()->addAction(m_columns[i].searchAction);
         if (m_columns[i].columnWidget) {
             m_columnsLayout->addWidget(m_columns[i].columnWidget, 1);
         }
@@ -2101,6 +2243,45 @@ void BrowsePanel::preloadNeighborImagesForSelection()
     }
 }
 
+void BrowsePanel::onSearchScopeChanged()
+{
+    updateSearchScope();
+    if (!m_fileNameFilterEdit->text().trimmed().isEmpty() || m_filterDebounceTimer->isActive()) {
+        applyCurrentFilters();
+    }
+}
+
+void BrowsePanel::updateSearchScope()
+{
+    QStringList names;
+    int selectedColumn = 0;
+    for (int i = 0; i < m_columns.size(); ++i) {
+        const auto &col = m_columns.at(i);
+        const QString name = tr("#%1   %2").arg(i + 1).arg(col.searchAction->data().toString());
+        QString label = m_searchScopeButton->fontMetrics().elidedText(name, Qt::ElideMiddle, 300);
+        col.searchAction->setText(label.replace('&', "&&"));
+        if (col.searchAction->isChecked()) {
+            selectedColumn = i + 1;
+            names.append(name);
+        }
+    }
+
+    m_allColumnsAction->setChecked(names.isEmpty());
+    setFilterActive(m_searchScopeButton, !names.isEmpty());
+    m_searchScopeButton->setEnabled(!m_columns.isEmpty());
+    m_searchScopeButton->setText(names.isEmpty() ? tr("全部列")
+        : names.size() == 1 ? tr("第 %1 列").arg(selectedColumn)
+                            : tr("已选 %1 列").arg(names.size()));
+    m_searchScopeButton->setToolTip(names.isEmpty() ? tr("选择要搜索文件名的列，可多选")
+        : tr("在以下列中搜索文件名\n%1").arg(names.join('\n')));
+}
+
+QString BrowsePanel::fileNameFilterFor(const ColumnInfo &column) const
+{
+    return m_allColumnsAction->isChecked() || column.searchAction->isChecked()
+        ? m_fileNameFilterEdit->text().trimmed() : QString();
+}
+
 void BrowsePanel::applyCurrentFilters()
 {
     // Synchronous callers (category change, folder-ready, structural updates)
@@ -2115,39 +2296,28 @@ void BrowsePanel::applyCurrentFilters()
     m_pendingAnchorFallbackModel.clear();
     m_pendingAnchorFallbackRow = -1;
     resetSelectionNavigationMode();
-    clearSelection();
 
-    const QString fileNameFilter = m_fileNameFilterEdit
-        ? m_fileNameFilterEdit->text()
-        : QString();
     const QString categoryFilter = currentCategoryFilter();
-    const bool useAnchor = !categoryFilter.isEmpty() &&
-        m_categoryFilterAnchorColumn >= 0 &&
-        m_categoryFilterAnchorColumn < m_columns.size() &&
-        m_columns[m_categoryFilterAnchorColumn].model;
+    if (hasActiveCategoryFilterAnchor()) {
+        const auto &anchor = m_columns.at(m_categoryFilterAnchorColumn);
+        anchor.model->setFilters(fileNameFilterFor(anchor), categoryFilter);
 
-    if (useAnchor) {
-        ImageListModel *anchorModel = m_columns[m_categoryFilterAnchorColumn].model;
-        anchorModel->setFilters(fileNameFilter, categoryFilter);
+        // The all-column mode follows the visible anchor rows as before.
+        // A scoped query must not hide matches in other columns via the anchor.
+        const bool searchAll = m_allColumnsAction->isChecked();
+        const auto anchorRows = anchor.model->matchingSourceRows(searchAll);
 
         for (int column = 0; column < m_columns.size(); ++column) {
-            ImageListModel *model = m_columns[column].model;
-            if (!model || column == m_categoryFilterAnchorColumn) {
+            if (column == m_categoryFilterAnchorColumn) {
                 continue;
             }
-
-            const QSet<QString> matchedPaths =
-                matchedImagePathsForColumn(column,
-                                           m_categoryFilterAnchorColumn,
-                                           m_categoryFilterMatchMode);
-            model->setFilters(QString(), QString(), matchedPaths, true);
+            const auto &col = m_columns.at(column);
+            col.model->setFilters(searchAll ? QString() : fileNameFilterFor(col), QString(),
+                                  matchedImagePathsForColumn(column, anchorRows), true);
         }
     } else {
-        for (auto &col : m_columns) {
-            if (!col.model) {
-                continue;
-            }
-            col.model->setFilters(fileNameFilter, categoryFilter);
+        for (const auto &col : m_columns) {
+            col.model->setFilters(fileNameFilterFor(col), categoryFilter);
         }
     }
 
@@ -2198,29 +2368,18 @@ bool BrowsePanel::hasActiveCategoryFilterAnchor() const
 }
 
 QSet<QString> BrowsePanel::matchedImagePathsForColumn(int column,
-                                                      int anchorColumn,
-                                                      FilterMatchMode mode) const
+                                                      const QList<int> &anchorRows) const
 {
     QSet<QString> paths;
-    if (column < 0 || column >= m_columns.size() ||
-        anchorColumn < 0 || anchorColumn >= m_columns.size()) {
-        return paths;
-    }
-
-    const ImageListModel *anchorModel = m_columns[anchorColumn].model;
+    const ImageListModel *anchorModel = m_columns[m_categoryFilterAnchorColumn].model;
     const ImageListModel *targetModel = m_columns[column].model;
-    if (!anchorModel || !targetModel) {
-        return paths;
-    }
 
-    paths.reserve(anchorModel->imageCount());
-    for (int row = 0; row < anchorModel->imageCount(); ++row) {
-        int targetSourceRow = -1;
-        if (mode == FilterMatchMode::SameIndex) {
-            targetSourceRow = anchorModel->sourceRowForRow(row);
-        } else {
+    paths.reserve(anchorRows.size());
+    for (int sourceRow : anchorRows) {
+        int targetSourceRow = sourceRow;
+        if (m_categoryFilterMatchMode == FilterMatchMode::FileName) {
             targetSourceRow = findFileNameMatchSourceRow(column,
-                                                         anchorModel->fileNameAt(row));
+                                                         anchorModel->fileNameAtSourceRow(sourceRow));
         }
 
         const QString path = targetModel->imagePathAtSourceRow(targetSourceRow);
@@ -3066,15 +3225,15 @@ void BrowsePanel::updateGlobalScanStatus()
     if (!m_contentMatchStatus.isEmpty()) {
         statusText = m_contentMatchStatus;
     } else if (m_columns.isEmpty()) {
-        statusText = tr("Idle");
+        statusText = tr("等待添加文件夹");
     } else if (scanningCount > 0) {
-        statusText = tr("Scanning %1 folder(s), discovered %2 image(s)")
+        statusText = tr("正在扫描 %1 个文件夹，已找到 %2 张图片")
                          .arg(scanningCount).arg(discoveredTotal);
     } else if (filtersActive) {
-        statusText = tr("Filter active, showing %1 of %2 image(s)")
+        statusText = tr("筛选后显示 %1 / %2 张图片")
                          .arg(visibleTotal).arg(discoveredTotal);
     } else {
-        statusText = tr("Scan complete, discovered %1 image(s)").arg(discoveredTotal);
+        statusText = tr("扫描完成，共 %1 张图片").arg(discoveredTotal);
     }
 
     if (m_scanStatusLabel) {

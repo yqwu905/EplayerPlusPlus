@@ -14,12 +14,14 @@
 #include "services/VlmAnnotationService.h"
 #include "utils/ComparisonLink.h"
 
+class QAction;
 class QHBoxLayout;
 class QLabel;
 class QVBoxLayout;
 class QCheckBox;
 class QComboBox;
 class QLineEdit;
+class QToolButton;
 class QListView;
 class QScrollArea;
 class CompareSession;
@@ -183,6 +185,7 @@ private:
         QLabel *progressLabel = nullptr;
         QListView *view = nullptr;
         ImageListModel *model = nullptr;
+        QAction *searchAction = nullptr;
         int discoveredCount = 0;
         bool scanFinished = false;
         QString requestedFileName;
@@ -251,6 +254,9 @@ private:
     void updateColumnProgressLabel(int columnIndex);
     void updateGlobalScanStatus();
     void preloadNeighborImagesForSelection();
+    void onSearchScopeChanged();
+    void updateSearchScope();
+    QString fileNameFilterFor(const ColumnInfo &column) const;
     void applyCurrentFilters();
     void scheduleAnchorFilterRefresh(int fallbackColumn = -1,
                                      int fallbackRow = -1);
@@ -260,8 +266,7 @@ private:
     void resetCategoryFilterAnchor();
     bool hasActiveCategoryFilterAnchor() const;
     QSet<QString> matchedImagePathsForColumn(int column,
-                                             int anchorColumn,
-                                             FilterMatchMode mode) const;
+                                             const QList<int> &anchorRows) const;
     int findFileNameMatchSourceRow(int column,
                                    const QString &targetFileName) const;
 
@@ -277,6 +282,8 @@ private:
     QLabel *m_scanStatusLabel = nullptr;
     bool m_fuzzyFileNameMatch = false;
     QLineEdit *m_fileNameFilterEdit = nullptr;
+    QToolButton *m_searchScopeButton = nullptr;
+    QAction *m_allColumnsAction = nullptr;
     QComboBox *m_categoryFilterCombo = nullptr;
     QScrollArea *m_columnsScrollArea = nullptr;
     QWidget *m_columnsContainer = nullptr;

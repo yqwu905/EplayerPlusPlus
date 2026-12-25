@@ -51,6 +51,7 @@ void tst_FluentStyle::testVectorIconsRenderCrisplyAcrossModes()
     const QList<FluentStyle::Icon> icons = {
         FluentStyle::Icon::FolderAdd,
         FluentStyle::Icon::Image,
+        FluentStyle::Icon::Search,
         FluentStyle::Icon::Refresh,
         FluentStyle::Icon::Clear,
         FluentStyle::Icon::ArrowUp,

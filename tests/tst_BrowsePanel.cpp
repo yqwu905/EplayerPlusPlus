@@ -21,6 +21,7 @@
 #include <QScrollArea>
 #include <QSet>
 #include <QStyleOption>
+#include <QToolButton>
 #include <algorithm>
 #include <utility>
 
@@ -54,6 +55,8 @@ private slots:
     void filters_textFitsStyledControls_data();
     void filters_textFitsStyledControls();
     void fileNameFilter_debouncesRapidTyping();
+    void fileNameFilter_multipleColumnsKeepOtherSelections();
+    void fileNameFilter_scopeFollowsColumnChanges();
     void categoryFilter_markingSelectedImageSelectsNextVisibleRow();
     void categoryFilter_ctrlClickAnchorsSameIndexRowsAcrossColumns();
     void categoryFilter_altClickAnchorsFuzzyFileNameMatchesAcrossColumns();
@@ -665,17 +668,22 @@ void tst_BrowsePanel::filters_fileNameAndCategoryLimitVisibleRows()
 void tst_BrowsePanel::filters_textFitsStyledControls_data()
 {
     QTest::addColumn<int>("pointSize");
-    QTest::newRow("platform-default") << 0;
-    QTest::newRow("application-font-size") << FluentStyle::fontSizeBody();
-    QTest::newRow("larger-font") << 18;
+    QTest::addColumn<bool>("fluent");
+    QTest::newRow("platform-default") << 0 << false;
+    QTest::newRow("application-font-size") << FluentStyle::fontSizeBody() << false;
+    QTest::newRow("larger-font") << 18 << false;
+    QTest::newRow("fluent") << FluentStyle::fontSizeBody() << true;
 }
 
 void tst_BrowsePanel::filters_textFitsStyledControls()
 {
     QFETCH(int, pointSize);
+    QFETCH(bool, fluent);
     CompareSession session;
     ImageLoader loader;
     BrowsePanel panel(&session, &loader);
+    if (fluent)
+        panel.setStyleSheet(FluentStyle::globalStyleSheet() + panel.styleSheet());
     if (pointSize > 0) {
         QFont font = panel.font();
         font.setPointSize(pointSize);
@@ -687,18 +695,32 @@ void tst_BrowsePanel::filters_textFitsStyledControls()
 
     auto *combo = panel.findChild<QComboBox *>(QStringLiteral("categoryFilterComboBox"));
     auto *edit = panel.findChild<QLineEdit *>(QStringLiteral("fileNameFilterEdit"));
+    auto *scope = panel.findChild<QToolButton *>(QStringLiteral("searchScopeButton"));
     QVERIFY(combo != nullptr);
     QVERIFY(edit != nullptr);
+    QVERIFY(scope != nullptr);
 
     // Check the real styled text rectangles both on the default-width row
     // and when the same controls have to wrap at the layout's minimum width.
-    for (int panelWidth : {430, panel.minimumSizeHint().width()}) {
+    for (int panelWidth : {430, 320, panel.minimumSizeHint().width()}) {
         panel.resize(panelWidth, 500);
         QCoreApplication::processEvents();
         QVERIFY(panel.rect().contains(combo->geometry()));
         QVERIFY(panel.rect().contains(edit->geometry()));
+        QVERIFY(panel.rect().contains(scope->geometry()));
+        QVERIFY(!scope->geometry().intersects(edit->geometry()));
+        QVERIFY(!scope->geometry().intersects(combo->geometry()));
         QVERIFY(!combo->geometry().intersects(edit->geometry()));
-        QCOMPARE(combo->y() == edit->y(), panelWidth == 430);
+        if (panelWidth != 320 || fluent)
+            QCOMPARE(combo->y() == edit->y(), panelWidth == 430);
+        if (fluent) {
+            QCOMPARE(edit->height(), combo->height());
+            QCOMPARE(edit->height(), scope->height());
+            if (panelWidth == 320) {
+                QCOMPARE(scope->y(), combo->y());
+                QCOMPARE(edit->width(), panel.contentsRect().width() - 28);
+            }
+        }
 
         for (int i = 0; i < combo->count(); ++i) {
             combo->setCurrentIndex(i);
@@ -755,6 +777,131 @@ void tst_BrowsePanel::fileNameFilter_debouncesRapidTyping()
     QTRY_COMPARE_WITH_TIMEOUT(views[0]->model()->rowCount(), 1, 1000);
     QTest::qWait(160);
     QCOMPARE(resetSpy.count(), 1);
+}
+
+void tst_BrowsePanel::fileNameFilter_multipleColumnsKeepOtherSelections()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    QImage image(16, 16, QImage::Format_RGB32);
+    image.fill(Qt::green);
+    QVERIFY(image.save(dir.filePath("alpha.png")));
+    QVERIFY(image.save(dir.filePath("beta.png")));
+    QVERIFY(image.save(dir.filePath("gamma.png")));
+    ImageMarkManager marks;
+    QVERIFY(marks.setMarkForImage(dir.path(), dir.filePath("alpha.png"), "A"));
+    QVERIFY(marks.setMarkForImage(dir.path(), dir.filePath("beta.png"), "A"));
+
+    CompareSession session;
+    ImageLoader loader;
+    BrowsePanel panel(&session, &loader);
+    panel.setImageMarkManager(&marks);
+    panel.resize(800, 500);
+    panel.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&panel));
+    for (int i = 0; i < 3; ++i)
+        QVERIFY(session.addFolder(dir.path()));
+    const auto views = sortedViews(panel);
+    QCOMPARE(views.size(), 3);
+    for (auto *view : views)
+        waitForRows(view, 3);
+
+    auto *edit = panel.findChild<QLineEdit *>("fileNameFilterEdit");
+    auto *menu = panel.findChild<QMenu *>("searchColumnMenu");
+    auto *category = panel.findChild<QComboBox *>("categoryFilterComboBox");
+    QVERIFY(edit && menu && category);
+    const auto actions = menu->actions();
+    QCOMPARE(actions.size(), 5); // All, separator, three copies of the same folder
+    QVERIFY(actions.first()->isChecked());
+    QVERIFY(actions.at(2)->text() != actions.at(3)->text());
+    clickRow(views[1], 1);
+    QSignalSpy resets(views[1]->model(), &QAbstractItemModel::modelReset);
+
+    menu->popup(panel.mapToGlobal(QPoint(10, 50)));
+    QTRY_VERIFY(menu->isVisible());
+    QTest::mouseClick(menu, Qt::LeftButton, Qt::NoModifier,
+                      menu->actionGeometry(actions.at(2)).center());
+    QVERIFY(menu->isVisible());
+    QVERIFY(actions.at(2)->isChecked());
+    QVERIFY(!actions.first()->isChecked());
+    menu->setActiveAction(actions.at(4));
+    QTest::keyClick(menu, Qt::Key_Space);
+    QVERIFY(menu->isVisible());
+    QVERIFY(actions.at(4)->isChecked());
+    QTest::keyClick(menu, Qt::Key_Escape);
+
+    edit->setText(" ALP ");
+    QTRY_COMPARE(views[0]->model()->rowCount(), 1);
+    QCOMPARE(views[2]->model()->rowCount(), 1);
+    QCOMPARE(views[1]->model()->rowCount(), 3);
+    QCOMPARE(resets.count(), 0);
+    QVERIFY(isRowSelected(views[1], 1));
+
+    category->setCurrentIndex(category->findData("A"));
+    QCOMPARE(views[1]->model()->rowCount(), 2);
+    QCOMPARE(views[0]->model()->rowCount(), 1);
+    actions.at(2)->trigger();
+    QCOMPARE(views[0]->model()->rowCount(), 2);
+    QCOMPARE(views[2]->model()->rowCount(), 1);
+    actions.first()->trigger();
+    QVERIFY(actions.first()->isChecked());
+    QVERIFY(!actions.at(4)->isChecked());
+    for (auto *view : views)
+        QCOMPARE(view->model()->rowCount(), 1);
+    edit->clear();
+    for (auto *view : views)
+        QTRY_COMPARE(view->model()->rowCount(), 2);
+}
+
+void tst_BrowsePanel::fileNameFilter_scopeFollowsColumnChanges()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    QImage image(16, 16, QImage::Format_RGB32);
+    image.fill(Qt::blue);
+    QVERIFY(image.save(dir.filePath("one.png")));
+    QVERIFY(image.save(dir.filePath("two.png")));
+
+    CompareSession session;
+    ImageLoader loader;
+    BrowsePanel panel(&session, &loader);
+    panel.resize(800, 500);
+    panel.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&panel));
+    auto *edit = panel.findChild<QLineEdit *>("fileNameFilterEdit");
+    auto *scope = panel.findChild<QToolButton *>("searchScopeButton");
+    QVERIFY(edit && scope && scope->menu());
+    auto *menu = scope->menu();
+    QVERIFY(!scope->isEnabled());
+    edit->setText("two");
+    QVERIFY(session.addFolder(dir.path()));
+    QVERIFY(session.addFolder(dir.path()));
+    QVERIFY(scope->isEnabled());
+    const auto views = sortedViews(panel);
+    QCOMPARE(views.size(), 2);
+    waitForRows(views[0], 1);
+    waitForRows(views[1], 1);
+    QAction *first = menu->actions().at(2);
+    first->trigger();
+    QCOMPARE(views[1]->model()->rowCount(), 2);
+    QVERIFY(session.swapFolders(0, 1));
+    QCOMPARE(menu->actions().at(3), first);
+    QVERIFY(first->isChecked());
+    QCOMPARE(views[0]->model()->rowCount(), 1);
+    QVERIFY(session.addFolder(dir.path()));
+    QTRY_COMPARE(panel.currentColumnSnapshots().last().images.size(), 2);
+    QVERIFY(session.removeFolderAt(1));
+    QVERIFY(menu->actions().first()->isChecked());
+    for (auto *view : sortedViews(panel))
+        QCOMPARE(view->model()->rowCount(), 1);
+
+    menu->actions().last()->trigger();
+    panel.openComparison({{dir.path(), "one.png"}, {dir.path(), "two.png"}});
+    QVERIFY(edit->text().isEmpty());
+    QVERIFY(menu->actions().first()->isChecked());
+    QCOMPARE(menu->actions().size(), 4);
+    for (auto *view : sortedViews(panel))
+        waitForRows(view, 2);
 }
 
 void tst_BrowsePanel::categoryFilter_markingSelectedImageSelectsNextVisibleRow()
@@ -861,6 +1008,20 @@ void tst_BrowsePanel::categoryFilter_ctrlClickAnchorsSameIndexRowsAcrossColumns(
     QVERIFY(rowByFileName(views[0], QStringLiteral("img_00.png")) >= 0);
     QVERIFY(rowByFileName(views[0], QStringLiteral("img_02.png")) >= 0);
     QCOMPARE(rowByFileName(views[0], QStringLiteral("img_01.png")), -1);
+
+    auto *menu = panel.findChild<QMenu *>("searchColumnMenu");
+    auto *edit = panel.findChild<QLineEdit *>("fileNameFilterEdit");
+    QVERIFY(menu && edit);
+    menu->actions().last()->trigger(); // Search only the marked anchor.
+    edit->setText("02");
+    QTRY_COMPARE(views[1]->model()->rowCount(), 1);
+    QCOMPARE(views[0]->model()->rowCount(), 2);
+    clickRow(views[1], 0, Qt::ControlModifier);
+    QVERIFY(isRowSelected(views[0], rowByFileName(views[0], "img_02.png")));
+
+    menu->actions().first()->trigger();
+    QCOMPARE(views[0]->model()->rowCount(), 1);
+    QCOMPARE(rowByFileName(views[0], "img_02.png"), 0);
 }
 
 void tst_BrowsePanel::categoryFilter_altClickAnchorsFuzzyFileNameMatchesAcrossColumns()
@@ -913,6 +1074,17 @@ void tst_BrowsePanel::categoryFilter_altClickAnchorsFuzzyFileNameMatchesAcrossCo
     QTRY_COMPARE_WITH_TIMEOUT(views[0]->model()->rowCount(), 1, 1000);
     QCOMPARE(rowByFileName(views[0], QStringLiteral("cats.png")), 0);
     QCOMPARE(rowByFileName(views[0], QStringLiteral("dog.png")), -1);
+
+    auto *menu = panel.findChild<QMenu *>("searchColumnMenu");
+    auto *edit = panel.findChild<QLineEdit *>("fileNameFilterEdit");
+    QVERIFY(menu && edit);
+    menu->actions().at(2)->trigger(); // Filter only the fuzzy match.
+    edit->setText("bird");
+    QTRY_COMPARE(views[0]->model()->rowCount(), 0);
+    QCOMPARE(views[1]->model()->rowCount(), 1);
+    edit->setText("cats");
+    QTRY_COMPARE(views[0]->model()->rowCount(), 1);
+    QCOMPARE(views[1]->model()->rowCount(), 1);
 }
 
 void tst_BrowsePanel::categoryFilter_fuzzyLargeListUsesBoundedIndexAndPreservesTies()

@@ -257,6 +257,8 @@ void ImageListModel::setFilters(const QString &fileNameFilter,
     m_categoryFilter = normalizedCategory;
     m_imagePathFilterEnabled = imagePathFilterEnabled;
     m_imagePathFilter = normalizedPaths;
+    // Only the column whose filters changed should lose its previous selection.
+    m_selectedIndices.clear();
     applyFilters();
 }
 
@@ -1197,7 +1199,7 @@ int ImageListModel::rowForSourceIndex(int sourceIndex) const
         : -1;
 }
 
-bool ImageListModel::sourceImageMatchesFilters(int sourceIndex) const
+bool ImageListModel::sourceImageMatchesFilters(int sourceIndex, bool includeFileName) const
 {
     if (sourceIndex < 0 || sourceIndex >= m_imagePaths.size()) {
         return false;
@@ -1207,7 +1209,7 @@ bool ImageListModel::sourceImageMatchesFilters(int sourceIndex) const
         return false;
     }
 
-    if (!m_fileNameFilter.isEmpty() &&
+    if (includeFileName && !m_fileNameFilter.isEmpty() &&
         !m_fileNames.at(sourceIndex).contains(m_fileNameFilter, Qt::CaseInsensitive)) {
         return false;
     }
@@ -1221,6 +1223,21 @@ bool ImageListModel::sourceImageMatchesFilters(int sourceIndex) const
     }
 
     return true;
+}
+
+QList<int> ImageListModel::matchingSourceRows(bool includeFileName) const
+{
+    if (hasActiveFilters() && (includeFileName || m_fileNameFilter.isEmpty())) {
+        return m_filteredSourceRows;
+    }
+
+    QList<int> rows;
+    for (int sourceIndex = 0; sourceIndex < m_imagePaths.size(); ++sourceIndex) {
+        if (sourceImageMatchesFilters(sourceIndex, includeFileName)) {
+            rows.append(sourceIndex);
+        }
+    }
+    return rows;
 }
 
 void ImageListModel::rebuildFilteredRows()

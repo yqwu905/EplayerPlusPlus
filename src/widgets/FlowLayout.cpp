@@ -125,20 +125,29 @@ int FlowLayout::doLayout(const QRect &rect, bool testOnly) const
                 QSizePolicy::PushButton, QSizePolicy::PushButton, Qt::Vertical);
         }
 
-        int nextX = x + item->sizeHint().width() + spaceX;
-        if (nextX - spaceX > effectiveRect.right() && lineHeight > 0) {
+        QSize size = item->sizeHint();
+        // Give an expanding leading field the spare space. If the full row
+        // cannot fit, keep the following controls together on the next line.
+        if (item == m_itemList.first() && item->expandingDirections().testFlag(Qt::Horizontal)) {
+            int available = effectiveRect.width();
+            for (int i = 1; i < m_itemList.size(); ++i) {
+                available -= spaceX + m_itemList.at(i)->sizeHint().width();
+            }
+            size.setWidth(available >= size.width() ? available : effectiveRect.width());
+        }
+
+        if (x + size.width() > effectiveRect.x() + effectiveRect.width() && lineHeight > 0) {
             x = effectiveRect.x();
             y = y + lineHeight + spaceY;
-            nextX = x + item->sizeHint().width() + spaceX;
             lineHeight = 0;
         }
 
         if (!testOnly) {
-            item->setGeometry(QRect(QPoint(x, y), item->sizeHint()));
+            item->setGeometry(QRect(QPoint(x, y), size));
         }
 
-        x = nextX;
-        lineHeight = qMax(lineHeight, item->sizeHint().height());
+        x += size.width() + spaceX;
+        lineHeight = qMax(lineHeight, size.height());
     }
     return y + lineHeight - rect.y() + bottom;
 }

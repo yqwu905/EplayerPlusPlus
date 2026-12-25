@@ -134,6 +134,11 @@ public:
             painter->drawPath(hills);
             break;
         }
+        case Icon::Search: {
+            painter->drawEllipse(QPointF(6.7, 6.7), 4.8, 4.8);
+            painter->drawLine(QPointF(10.2, 10.2), QPointF(14.0, 14.0));
+            break;
+        }
         case Icon::Refresh: {
             // Clean 285-degree circular arc with balanced open arrowhead.
             const QRectF arcRect(2.7, 2.7, 10.6, 10.6);
@@ -609,6 +614,91 @@ QToolButton:pressed {
 QToolButton:checked {
     background-color: palette(midlight);
     color: palette(link);
+}
+
+/* Thumbnail browser filters */
+QLineEdit#fileNameFilterEdit, QToolButton#searchScopeButton, QComboBox#categoryFilterComboBox {
+    background-color: palette(alternate-base);
+    border: 1px solid palette(mid);
+    border-radius: 6px;
+    padding: 4px 8px;
+    color: palette(window-text);
+    font-size: 14px;
+}
+QLineEdit#fileNameFilterEdit QToolButton {
+    padding: 0;
+    background: transparent;
+}
+QToolButton#searchScopeButton {
+    padding-right: 26px;
+}
+QToolButton#searchScopeButton:disabled {
+    color: palette(button-text);
+}
+QToolButton#searchScopeButton[filterActive="true"], QComboBox#categoryFilterComboBox[filterActive="true"] {
+    color: palette(link);
+    background: palette(midlight);
+    border-color: palette(link);
+}
+QLineEdit#fileNameFilterEdit:hover, QToolButton#searchScopeButton:hover,
+QComboBox#categoryFilterComboBox:hover {
+    border-color: palette(dark);
+    background: palette(light);
+}
+QLineEdit#fileNameFilterEdit:focus, QToolButton#searchScopeButton:focus,
+QComboBox#categoryFilterComboBox:focus {
+    border-color: palette(link);
+    background: palette(base);
+}
+QToolButton#searchScopeButton:pressed, QComboBox#categoryFilterComboBox:on {
+    border-color: palette(link);
+    background: palette(midlight);
+}
+QToolButton#searchScopeButton::menu-indicator, QComboBox#categoryFilterComboBox::down-arrow {
+    image: none;
+}
+QComboBox#categoryFilterComboBox {
+    combobox-popup: 0;
+}
+QComboBox#categoryFilterComboBox::drop-down {
+    subcontrol-origin: padding;
+    subcontrol-position: center right;
+    width: 26px;
+    border: none;
+    background: transparent;
+}
+QComboBox#categoryFilterComboBox QAbstractItemView {
+    background: palette(base);
+    font-size: 14px;
+    border: 1px solid palette(mid);
+    border-radius: 6px;
+    padding: 4px;
+    color: palette(window-text);
+    selection-color: palette(link);
+    selection-background-color: palette(midlight);
+}
+QComboBox#categoryFilterComboBox QAbstractItemView::item {
+    padding: 5px 6px;
+    border-radius: 4px;
+}
+QComboBox#categoryFilterComboBox QAbstractItemView::item:selected {
+    background: palette(midlight);
+    color: palette(link);
+}
+QMenu#searchColumnMenu {
+    menu-scrollable: 1;
+    min-width: 168px;
+    font-size: 14px;
+}
+QMenu#searchColumnMenu::item {
+    padding: 6px 16px 6px 14px;
+}
+QMenu#searchColumnMenu::item:checked {
+    color: palette(link);
+    background: palette(midlight);
+}
+QMenu#searchColumnMenu::item:selected {
+    background: palette(light);
 }
 
 /* ============================================================

@@ -119,6 +119,9 @@ public:
     void clearImagePathFilter();
     bool hasImagePathFilter() const;
     bool hasActiveFilters() const;
+    // Category-linked columns can follow an anchor's marks independently of
+    // a filename search local to that anchor.
+    QList<int> matchingSourceRows(bool includeFileName) const;
 
     /**
      * @brief Find the index of an image by its filename.
@@ -277,7 +280,7 @@ private:
     void cancelPendingScan();
     int sourceIndexForRow(int row) const;
     int rowForSourceIndex(int sourceIndex) const;
-    bool sourceImageMatchesFilters(int sourceIndex) const;
+    bool sourceImageMatchesFilters(int sourceIndex, bool includeFileName = true) const;
     void rebuildFilteredRows();
     void applyFilters();
     void updateFilteredRowForSourceIndex(int sourceIndex);
