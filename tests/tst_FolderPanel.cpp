@@ -3,9 +3,12 @@
 #include <QFile>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QMenu>
+#include <QPushButton>
 #include <QSettings>
 #include <QSignalSpy>
 #include <QTemporaryDir>
+#include <QTimer>
 #include <QToolButton>
 #include <QTreeView>
 
@@ -16,6 +19,7 @@
 #include "services/SettingsManager.h"
 #include "services/SshService.h"
 #include "widgets/FolderPanel.h"
+#include "widgets/SshServerDialog.h"
 
 class tst_FolderPanel : public QObject
 {
@@ -30,6 +34,7 @@ private slots:
     void imageSummary_followsExpansionAndRefresh();
     void pathInput_scalesHeightWithLargerFont();
     void sshServer_appearsInTreeAndBrowsesRemoteDirectories();
+    void duplicateSshServer_editsIndependentCopy();
     void sshPathInput_resolvesServerNameAndAddsRemoteRoot();
 };
 
@@ -232,6 +237,69 @@ void tst_FolderPanel::sshServer_appearsInTreeAndBrowsesRemoteDirectories()
     QTRY_COMPARE(model->rowCount(exp1), 2);
     QCOMPARE(model->index(1, 0, exp1).data().toString(), QStringLiteral("1 张图片（exp1）"));
     QCOMPARE(listings->load(), 2);
+}
+
+void tst_FolderPanel::duplicateSshServer_editsIndependentCopy()
+{
+    SettingsManager settingsManager;
+    SshService sshService(&settingsManager);
+    SshServerConfig source;
+    source.name = QStringLiteral("lab");
+    source.host = QStringLiteral("lab.example");
+    source.port = 2222;
+    source.username = QStringLiteral("alice");
+    source.proxyJump = QStringLiteral("gateway");
+    source.initialPath = QStringLiteral("/data");
+    source = sshService.addServer(source);
+
+    FolderPanel panel(&settingsManager, nullptr, &sshService);
+    panel.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&panel));
+    auto *tree = panel.findChild<QTreeView *>();
+    QVERIFY(tree);
+    const auto index = panel.folderModel()->indexForSshServer(source.id);
+    QVERIFY(index.isValid());
+
+    for (bool save : {false, true}) {
+        QTimer::singleShot(0, &panel, [&panel, save]() {
+            auto *menu = panel.findChild<QMenu *>();
+            QVERIFY(menu);
+            menu->close();
+            auto *action = menu->findChild<QAction *>("duplicateSshServerAction");
+            QVERIFY(action);
+            QTimer::singleShot(0, &panel, [&panel, save]() {
+                auto *dialog = panel.findChild<SshServerDialog *>();
+                QVERIFY(dialog);
+                QTimer::singleShot(0, dialog, &QDialog::reject);
+                auto *name = dialog->findChild<QLineEdit *>("sshNameEdit");
+                auto *host = dialog->findChild<QLineEdit *>("sshHostEdit");
+                auto *confirm = dialog->findChild<QPushButton *>("sshDialogConfirmButton");
+                QVERIFY(name && host && confirm);
+                QCOMPARE(name->text(), QStringLiteral("lab（副本）"));
+                QCOMPARE(host->text(), QStringLiteral("lab.example"));
+                host->setText(QStringLiteral("new.example"));
+                if (save) {
+                    confirm->click();
+                }
+            });
+            action->trigger();
+        });
+        tree->customContextMenuRequested(tree->visualRect(index).center());
+        QCOMPARE(sshService.servers().size(), save ? 2 : 1);
+        SshServerConfig original;
+        QVERIFY(sshService.findServer(source.id, &original));
+        QCOMPARE(original, source);
+    }
+
+    const QString copyId = panel.folderModel()->sshServerId(tree->currentIndex());
+    QVERIFY(!copyId.isEmpty() && copyId != source.id);
+    SshServerConfig copy;
+    QVERIFY(sshService.findServer(copyId, &copy));
+    auto expected = source;
+    expected.id = copyId;
+    expected.name = QStringLiteral("lab（副本）");
+    expected.host = QStringLiteral("new.example");
+    QCOMPARE(copy, expected);
 }
 
 void tst_FolderPanel::sshPathInput_resolvesServerNameAndAddsRemoteRoot()

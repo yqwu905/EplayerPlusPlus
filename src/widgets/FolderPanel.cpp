@@ -23,6 +23,7 @@
 #include <QToolButton>
 #include <QTreeView>
 #include <QUrl>
+#include <QUuid>
 #include <QVBoxLayout>
 
 FolderPanel::FolderPanel(SettingsManager *settingsManager,
@@ -296,7 +297,7 @@ void FolderPanel::openSshServerDialog(int initialTab)
     }
 }
 
-void FolderPanel::editSshServerViaDialog(const QString &serverId)
+void FolderPanel::editSshServerViaDialog(const QString &serverId, ServerAction action)
 {
     if (!m_sshService || serverId.isEmpty()) {
         return;
@@ -307,13 +308,24 @@ void FolderPanel::editSshServerViaDialog(const QString &serverId)
         return;
     }
 
+    if (action == ServerAction::Duplicate) {
+        existing.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        existing.name = tr("%1（副本）").arg(existing.effectiveDisplayName());
+    }
+
     SshServerDialog dialog(m_sshService, existing, this);
     if (dialog.exec() != QDialog::Accepted) {
         return;
     }
 
     const QList<SshServerConfig> results = dialog.resultServers();
-    if (!results.isEmpty()) {
+    if (results.isEmpty()) {
+        return;
+    }
+    if (action == ServerAction::Duplicate) {
+        const auto added = m_sshService->addServer(results.first());
+        m_treeView->setCurrentIndex(m_folderModel->indexForSshServer(added.id));
+    } else {
         m_sshService->updateServer(results.first());
     }
 }
@@ -494,7 +506,13 @@ void FolderPanel::onContextMenu(const QPoint &pos)
 
         QAction *editServerAction = contextMenu.addAction(tr("编辑 SSH 服务器…"));
         connect(editServerAction, &QAction::triggered, this, [this, serverId]() {
-            editSshServerViaDialog(serverId);
+            editSshServerViaDialog(serverId, ServerAction::Edit);
+        });
+
+        QAction *duplicateAction = contextMenu.addAction(tr("复制 SSH 服务器…"));
+        duplicateAction->setObjectName(QStringLiteral("duplicateSshServerAction"));
+        connect(duplicateAction, &QAction::triggered, this, [this, serverId]() {
+            editSshServerViaDialog(serverId, ServerAction::Duplicate);
         });
 
         QAction *disconnectAction = contextMenu.addAction(tr("断开连接"));

@@ -70,7 +70,8 @@ private:
     void setupConnections();
     void connectSshService();
     void openSshServerDialog(int initialTab);
-    void editSshServerViaDialog(const QString &serverId);
+    enum class ServerAction { Edit, Duplicate };
+    void editSshServerViaDialog(const QString &serverId, ServerAction action);
     void openRemoteDirectoryForServer(const QString &serverId);
     void saveFolderList();
     void restoreFolderList();
