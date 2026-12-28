@@ -202,6 +202,8 @@ void tst_MainWindow::comparisonLink_opensLocalAndSshColumns()
     QTRY_VERIFY(!cells[0]->image().isNull() && !cells[1]->image().isNull());
     QCOMPARE(cells[0]->image().pixelColor(0, 0), QColor(Qt::red));
     QCOMPARE(cells[1]->image().pixelColor(0, 0), QColor(Qt::green));
+    // Wait past the filename filter debounce to check that the link keeps its selection.
+    QTest::qWait(200);
     QVERIFY(copy->isEnabled());
     copy->trigger();
     QCOMPARE(QGuiApplication::clipboard()->text(), url);

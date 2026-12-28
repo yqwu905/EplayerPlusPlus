@@ -908,6 +908,8 @@ void BrowsePanel::setFuzzyFileNameMatchEnabled(bool enabled)
 
 void BrowsePanel::openComparison(const QList<ComparisonLink::Column> &columns)
 {
+    // An empty session emits no cleared signal. Cancel the old filter before loading the link.
+    m_filterDebounceTimer->stop();
     m_session->clear();
     const QSignalBlocker blockName(m_fileNameFilterEdit);
     const QSignalBlocker blockCategory(m_categoryFilterCombo);
